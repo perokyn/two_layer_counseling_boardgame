@@ -11,7 +11,7 @@ export type Tile = {
   kind: "standard" | "question" | "forward" | "trap";
   questionId?: string;
 };
-export type Board = { tiles: Tile[]; questions: Question[] };
+export type Board = { tiles: Tile[]; questions: Question[]; seed?: number };
 export type Popup = {
   questionId: string;
   owner: Role;
@@ -76,7 +76,8 @@ export function generateBoard(
   });
   for (let i = 0; i < 2; i++) tiles[slots.pop()!] = { kind: "forward" };
   for (let i = 0; i < 2; i++) tiles[slots.pop()!] = { kind: "trap" };
-  return { tiles, questions: structuredClone(questions) };
+  const seed = random(1_000_000_000) || 42;
+  return { tiles, questions: structuredClone(questions), seed };
 }
 export function initialState(now: number): GameState {
   return {

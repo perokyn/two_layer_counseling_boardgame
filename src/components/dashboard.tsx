@@ -243,9 +243,12 @@ export function Dashboard() {
             )}
             <button
               className="secondary wide"
-              disabled={busy || !attached || locked}
+              disabled={busy || !valid || locked}
               onClick={() =>
                 run(async () => {
+                  if (!attached && valid && !locked) {
+                    await attach();
+                  }
                   await sessionAction("code");
                   setMessage(
                     "Code generated. Share it by email or your preferred medium.",
@@ -264,12 +267,35 @@ export function Dashboard() {
           <div className="panel-title">
             <span className="number">02</span>
             <div>
-              <h2>Conversation starters</h2>
-              <p>Your questions, in your own words</p>
+              <h2>Board setup & questions</h2>
+              <p>Set journey length and conversation prompts</p>
             </div>
           </div>
+          <div className="steps-control" style={{ marginBottom: "1rem" }}>
+            <label style={{ fontWeight: 600 }}>
+              Steps on the board
+              <input
+                type="number"
+                min={Math.max(10, questions.length + 10)}
+                max={160}
+                value={steps}
+                disabled={locked}
+                onChange={(e) => setSteps(Number(e.target.value))}
+              />
+            </label>
+            <p
+              className={
+                steps < questions.length + 10 ? "error tiny" : "muted tiny"
+              }
+            >
+              Board set to <strong>{steps} steps</strong>. Allows up to{" "}
+              <strong>{Math.max(0, steps - 10)}</strong> questions (currently {questions.length}).
+            </p>
+          </div>
           <div className="section-line">
-            <span className="pill">{questions.length} questions</span>
+            <span className="pill">
+              {questions.length} questions · {steps} steps
+            </span>
             <div className="row">
               <button
                 className="text-link"
@@ -303,13 +329,18 @@ export function Dashboard() {
           />
           <button
             className="wide"
+            style={{ marginTop: "1rem" }}
             disabled={busy || !valid || locked}
             onClick={() => run(attach)}
           >
-            {attached ? "✓ Questions attached" : "Attach questions to session"}
+            {attached
+              ? `✓ Setup attached (${steps} steps)`
+              : session
+                ? `Update session setup (${steps} steps) ↗`
+                : `Attach setup to session (${steps} steps) ↗`}
           </button>
           <p className="muted tiny">
-            Drag cards to reorder. Each question is explored once, together.
+            Both questions and board length ({steps} steps) are attached together.
           </p>
         </section>
         <section className="panel game-panel">
@@ -324,27 +355,15 @@ export function Dashboard() {
             <span>↝</span>
             <small>ONE PATH. TWO TRAVELERS.</small>
           </div>
-          <label>
-            Steps on the board
-            <input
-              type="number"
-              min={questions.length + 10}
-              max={160}
-              value={steps}
-              disabled={locked}
-              onChange={(e) => setSteps(Number(e.target.value))}
-            />
-          </label>
-          <p
-            className={
-              steps < questions.length + 10 ? "error tiny" : "muted tiny"
-            }
-          >
-            At least {questions.length + 10} steps for {questions.length}{" "}
-            questions. Maximum 160.
-          </p>
+          <div className="attached-summary" style={{ marginBottom: "1rem" }}>
+            <span className="pill">
+              {session?.step_count
+                ? `${session.step_count} steps · ${session.attached_questions?.length ?? 0} questions attached`
+                : "Setup not attached yet"}
+            </span>
+          </div>
           <div className="checklist">
-            <p>{attached ? "✓" : "○"} Questions attached</p>
+            <p>{attached ? "✓" : "○"} Setup attached</p>
             <p>{session?.session_code ? "✓" : "○"} Invitation generated</p>
             <p>
               {session?.is_used ? "✓" : "○"} Client has joined

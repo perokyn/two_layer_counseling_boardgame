@@ -9,7 +9,44 @@ import {
   type Board,
   type GameState,
 } from "../src/lib/game";
-import { track, animatedPoint } from "../src/lib/geometry";
+import { track, gridTrack, animatedPoint } from "../src/lib/geometry";
+
+test("gridTrack generates deterministic 50px tile grid layout with valid piece types", () => {
+  const seed = 98765;
+  const g1 = gridTrack(30, seed);
+  const g2 = gridTrack(30, seed);
+  assert.equal(g1.tiles.length, 30);
+  assert.deepEqual(g1.tiles, g2.tiles);
+  for (const step of g1.tiles) {
+    assert.ok(step.col >= 0 && step.col < 32);
+    assert.ok(step.row >= 0 && step.row < 18);
+    assert.equal(step.x, step.col * 50 + 25);
+    assert.equal(step.y, step.row * 50 + 25);
+    assert.ok(
+      [
+        "straight-h",
+        "straight-v",
+        "turn-left",
+        "turn-right",
+        "turn-down-left",
+        "turn-down-right",
+      ].includes(step.pieceType),
+    );
+  }
+  for (let i = 0; i < g1.tiles.length; i++) {
+    for (let j = i + 3; j < g1.tiles.length; j++) {
+      const dist = Math.hypot(g1.tiles[i].col - g1.tiles[j].col, g1.tiles[i].row - g1.tiles[j].row);
+      assert.ok(dist >= 1.4, `Tiles ${i} and ${j} maintain spacious track gaps`);
+    }
+  }
+});
+
+test("gridTrack guarantees full requested tile count for large step counts up to 160", () => {
+  for (const count of [50, 90, 120, 150, 160]) {
+    const g = gridTrack(count, 42);
+    assert.equal(g.tiles.length, count, `Expected ${count} tiles, got ${g.tiles.length}`);
+  }
+});
 function board(indices = [3, 8], count = 20): Board {
   return {
     tiles: Array.from({ length: count }, (_, i) =>
@@ -46,12 +83,15 @@ test("invalid short board rejected", () =>
   assert.throws(() =>
     generateBoard([{ id: "1", order: 0, content: "Hi" }], 10, () => 0),
   ));
-test("animation clamps early frame timestamps and delayed final frames", () => {
+test("animation clamps early frame timestamps, delayed final frames, and invalid sequence arrays", () => {
   const tiles = track(30).tiles;
   const path = [0, 1, 2, 3];
   assert.equal(animatedPoint(tiles, path, -0.01).x, tiles[0].x);
   assert.equal(animatedPoint(tiles, path, 1.1).x, tiles[3].x);
   assert.ok(Number.isFinite(animatedPoint(tiles, path, 0.5).y));
+  assert.ok(Number.isFinite(animatedPoint(tiles, [undefined as unknown as number, 1, 2], 0.5).x));
+  assert.ok(Number.isFinite(animatedPoint(tiles, [], 0.5).x));
+  assert.ok(Number.isFinite(animatedPoint([], [0, 1], 0.5).x));
 });
 test("neutral landing after overshooting dynamically falls back to exact earliest unanswered question", () => {
   const s = roll(board(), initialState(0), "counselor", 6, 1, 100);
