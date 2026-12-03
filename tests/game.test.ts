@@ -232,3 +232,12 @@ test("simulated complete sessions never finish before every prompt is completed"
     assert.ok(s.winner, "game terminates");
   }
 });
+test("clientFigure persists from initialState through roll and dismiss", () => {
+  const b = board([4]);
+  const s0 = initialState(0, "otter");
+  assert.equal(s0.clientFigure, "otter");
+  const s1 = roll(b, s0, "counselor", 4, 1, 100);
+  assert.equal(s1.clientFigure, "otter");
+  const s2 = dismiss(b, s1, "counselor", 200);
+  assert.equal(s2.clientFigure, "otter");
+});

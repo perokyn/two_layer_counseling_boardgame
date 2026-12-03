@@ -57,7 +57,10 @@ Do not restore obsolete fixed fallback tiles, automatic stopping at every crosse
 | --- | --- |
 | `/` | Public introduction with counselor/client entry links |
 | `/counselor/register` | Public email/password registration; confirmation depends on Supabase settings |
-| `/counselor/login` | Public counselor login |
+| `/counselor/login` | Public counselor login (includes forgot-password link) |
+| `/counselor/forgot-password` | Public password reset request form |
+| `/counselor/reset-password` | Set a new password after following the emailed recovery link |
+| `/auth/callback` | Exchanges Supabase PKCE `code` or `token_hash` into a cookie session and redirects |
 | `/counselor/dashboard` | Authenticated counselor preparation workspace |
 | `/counselor/game/[sessionId]` | Session owner only; shared board plus private notes and time controls |
 | `/client/login` | Public display-name and invitation-code entry; no password |
@@ -185,7 +188,7 @@ No forced pause on disconnection or persisted presence heartbeat exists yet. A c
 
 | Endpoint | Behavior |
 | --- | --- |
-| `/api/auth` POST | `login`, `register`, `logout` through Supabase |
+| `/api/auth` POST | `login`, `register`, `logout`, `forgot`, `reset` through Supabase |
 | `/api/notes` GET/POST | Load by client number; sanitized owner-scoped upsert |
 | `/api/questionnaires` GET/POST | List own questionnaires; save title/ordered items |
 | `/api/sessions` GET/POST | Own recent unfinished sessions; create validated pending setup |

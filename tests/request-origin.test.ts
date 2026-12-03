@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hasValidRequestOrigin } from "../src/lib/request-origin";
+import {
+  getRequestOrigin,
+  hasValidRequestOrigin,
+  safeRedirectPath,
+} from "../src/lib/request-origin";
 
 function check(origin: string, host: string, extra = {}) {
   return hasValidRequestOrigin(
@@ -54,4 +58,42 @@ test("supports IPv6, HTTPS public hosts and requests without an Origin header", 
     hasValidRequestOrigin(new Request("http://localhost/api/auth")),
     true,
   );
+});
+test("getRequestOrigin builds origin from validated host and rejects malformed hosts", () => {
+  assert.equal(
+    getRequestOrigin(
+      new Request("http://localhost:3000/api/auth", {
+        headers: { host: "127.0.0.1:3000" },
+      }),
+    ),
+    "http://127.0.0.1:3000",
+  );
+  assert.equal(
+    getRequestOrigin(
+      new Request("http://localhost:3000/api/auth", {
+        headers: { host: "evil.example/path" },
+      }),
+    ),
+    null,
+  );
+});
+test("safeRedirectPath allows internal paths and rejects open redirects", () => {
+  assert.equal(
+    safeRedirectPath("/counselor/reset-password"),
+    "/counselor/reset-password",
+  );
+  for (const bad of [
+    null,
+    undefined,
+    "",
+    "https://evil.example",
+    "//evil.example",
+    "/\\evil.example",
+    "counselor/dashboard",
+  ]) {
+    assert.equal(
+      safeRedirectPath(bad, "/counselor/reset-password"),
+      "/counselor/reset-password",
+    );
+  }
 });

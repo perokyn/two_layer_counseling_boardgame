@@ -31,7 +31,12 @@ export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   if (
     path.startsWith("/counselor/") &&
-    !["/counselor/login", "/counselor/register"].includes(path) &&
+    ![
+      "/counselor/login",
+      "/counselor/register",
+      "/counselor/forgot-password",
+      "/counselor/reset-password",
+    ].includes(path) &&
     !user
   ) {
     const redirect = NextResponse.redirect(

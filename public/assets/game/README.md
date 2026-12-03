@@ -1,9 +1,9 @@
 # Game artwork
 
-The board currently draws placeholder terrain, tiles, and pawns on Canvas. No generated artwork is required.
+`baseboard.jpg` (16:9 illustrated meadow terrain) and the `figures/` directory live here and are loaded automatically by `src/components/board.tsx`:
 
-Add `baseboard.jpg` (16:9), `steptype1.jpg` (standard), `steptype2.jpg` (question), `steptype3.jpg` (action), `steptype4.jpg` (trap), and `figures.jpg` to this directory. The renderer loads them automatically and keeps placeholders for missing assets.
+- `baseboard.jpg`: 1600×900 watercolor/gouache terrain beneath the procedural stone stepping path.
+- `figures/counselor.png`: 256×256 transparent PNG for the Counselor (Owl).
+- `figures/fox.png`, `figures/bunny.png`, `figures/bear.png`, `figures/otter.png`: 256×256 transparent PNGs for the 4 selectable client companions.
 
-The figures crop assumes the amendment's 512×256 sheet: counselor at (0,0,128,128), client at (128,0,128,128). Confirm crops when artwork is produced. JPEG lacks transparency; use a background designed for the board or update the loader to transparent PNG/WebP.
-
-Dice controls currently use accessible HTML buttons and Unicode dice faces. `controls.jpg` can be integrated after its actual artwork/crops are available. The normalized route is in `src/lib/geometry.ts`.
+`controls.jpg` remains optional/deferred: dice controls currently use accessible HTML buttons and Unicode dice faces.

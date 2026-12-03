@@ -2,6 +2,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Board as BoardType, GameState, Role } from "@/lib/game";
 import { track, animatedPoint, type GridStep } from "@/lib/geometry";
+import {
+  CLIENT_FIGURES,
+  COUNSELOR_FIGURE,
+  getClientFigure,
+} from "@/lib/figures";
 
 const colors = {
   standard: "#f3ecd9",
@@ -25,20 +30,19 @@ export function Board({
 
   useEffect(() => {
     let alive = true;
-    for (const file of [
-      "baseboard",
-      "steptype1",
-      "steptype2",
-      "steptype3",
-      "steptype4",
-      "steptype_curve",
-      "figures",
-    ]) {
+    const sources: Record<string, string> = {
+      baseboard: "/assets/game/baseboard.jpg",
+      [COUNSELOR_FIGURE.id]: COUNSELOR_FIGURE.src,
+    };
+    for (const fig of CLIENT_FIGURES) {
+      sources[fig.id] = fig.src;
+    }
+    for (const [key, src] of Object.entries(sources)) {
       const image = new Image();
       image.onload = () => {
-        if (alive) setAssets((old) => ({ ...old, [file]: image }));
+        if (alive) setAssets((old) => ({ ...old, [key]: image }));
       };
-      image.src = `/assets/game/${file}.jpg`;
+      image.src = src;
     }
     return () => {
       alive = false;
@@ -83,17 +87,31 @@ export function Board({
         : 0;
 
     onAnimation?.(duration > 0);
+    let movementDone = duration === 0;
 
     const draw = (time: number) => {
       const progress = duration
         ? Math.max(0, Math.min(1, (time - start) / duration))
         : 1;
+      if (progress >= 1 && !movementDone) {
+        movementDone = true;
+        onAnimation?.(false);
+      }
 
       ctx.clearRect(0, 0, 1600, 900);
 
       // Background terrain
       if (assets.baseboard) {
         ctx.drawImage(assets.baseboard, 0, 0, 1600, 900);
+        // Subtle warm translucent wash for figure-ground separation
+        ctx.fillStyle = "rgba(247, 245, 236, 0.14)";
+        ctx.fillRect(0, 0, 1600, 900);
+        // Gentle radial edge vignette so the illustrated background recedes softly
+        const vignette = ctx.createRadialGradient(800, 450, 460, 800, 450, 980);
+        vignette.addColorStop(0, "rgba(247, 245, 236, 0)");
+        vignette.addColorStop(1, "rgba(49, 64, 52, 0.18)");
+        ctx.fillStyle = vignette;
+        ctx.fillRect(0, 0, 1600, 900);
       } else {
         ctx.fillStyle = "#e9eddf";
         ctx.fillRect(0, 0, 1600, 900);
@@ -115,9 +133,13 @@ export function Board({
         ctx.fillText("REFLECTION TRACK", 700, 50);
       }
 
-      // Base walking trail (continuous dirt/gravel trail underlay)
-      ctx.strokeStyle = "rgba(185, 170, 140, 0.8)";
-      ctx.lineWidth = 42;
+      // Base walking trail (continuous dirt/gravel trail underlay with soft ground shadow)
+      ctx.save();
+      ctx.shadowColor = "rgba(38, 48, 36, 0.28)";
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 3;
+      ctx.strokeStyle = "rgba(170, 154, 122, 0.72)";
+      ctx.lineWidth = 44;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -125,14 +147,19 @@ export function Board({
         i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y),
       );
       ctx.stroke();
+      ctx.restore();
 
-      ctx.strokeStyle = "rgba(155, 140, 110, 0.5)";
-      ctx.lineWidth = 34;
+      ctx.save();
+      ctx.strokeStyle = "rgba(196, 182, 152, 0.65)";
+      ctx.lineWidth = 36;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
       ctx.beginPath();
       geometry.tiles.forEach((p, i) =>
         i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y),
       );
       ctx.stroke();
+      ctx.restore();
 
       // Render stone stepping path with wide pavers, precise 90° curve arcs, and wildflower accents
       geometry.tiles.forEach((p, i) => {
@@ -217,6 +244,7 @@ export function Board({
         } else {
           // Curve turns: exact 90° arc paths
           const drawArcTurn = (cx: number, cy: number, startA: number, endA: number) => {
+            ctx.lineCap = "butt";
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize / 2, startA, endA);
             ctx.lineWidth = paverW;
@@ -334,50 +362,113 @@ export function Board({
         ctx.restore();
       });
 
-      // Draw Pawns (Counselor & Client)
+      // Draw Figurines (Counselor Owl & Client Animal Choice)
+      const figSize = 42;
+      const clientMeta = getClientFigure(state.clientFigure);
+      const sameTile =
+        !moving && state.positions.counselor === state.positions.client;
+
       for (const role of ["counselor", "client"] as Role[]) {
         const targetPos = state.positions[role] ?? 0;
-        let point = geometry.tiles[targetPos] || geometry.tiles[0] || { x: 0, y: 0, angle: 0 };
+        let point =
+          geometry.tiles[targetPos] ||
+          geometry.tiles[0] || { x: 0, y: 0, angle: 0 };
         if (role === moving && progress < 1 && sequence.length > 0)
           point = animatedPoint(geometry.tiles, sequence, progress) || point;
 
-        const x = point.x + (role === "client" ? 10 : -10),
-          y = point.y - 12;
+        const x = point.x + (sameTile ? (role === "client" ? 15 : -15) : 0);
+        const baseY = point.y + 4;
+        const meta = role === "counselor" ? COUNSELOR_FIGURE : clientMeta;
+        const figAsset = assets[meta.id];
+        const isTurn = state.turn === role && !state.winner;
+        const phase = role === "counselor" ? 0 : Math.PI * 0.85;
 
-        if (assets.figures) {
-          ctx.drawImage(
-            assets.figures,
-            role === "counselor" ? 0 : 128,
-            0,
-            128,
-            128,
-            x - 22,
-            y - 25,
-            44,
-            44,
-          );
+        let hopY = 0;
+        let rotation = 0;
+        let scaleX = 1;
+        let scaleY = 1;
+
+        if (!reduced) {
+          if (role === moving && progress < 1 && sequence.length > 1) {
+            const stepT = (progress * (sequence.length - 1)) % 1;
+            const arc = Math.sin(stepT * Math.PI);
+            hopY = -arc * 14;
+            scaleY = 1 + arc * 0.08;
+            scaleX = 1 / scaleY;
+          } else {
+            hopY = Math.sin(time / 600 + phase) * 1.5;
+            const cycle = time % 4200;
+            if (isTurn && cycle < 700) {
+              const waveT = cycle / 700;
+              rotation = Math.sin(waveT * Math.PI * 4) * 0.14;
+              hopY += -Math.sin(waveT * Math.PI) * 5;
+            }
+            if (state.winner) {
+              hopY += -Math.abs(Math.sin(time / 300 + phase)) * 7;
+            }
+          }
+        }
+
+        const shadowScale = Math.max(0.55, 1 + hopY / 28);
+        ctx.save();
+        // Ground contact shadow
+        ctx.fillStyle = "rgba(20, 32, 26, 0.28)";
+        ctx.beginPath();
+        ctx.ellipse(
+          x,
+          baseY - 2,
+          13 * shadowScale,
+          5 * shadowScale,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+
+        // Subtle role-colored base ring (softly pulses on active turn)
+        const pulse = isTurn && !reduced ? 0.5 + 0.3 * Math.sin(time / 350) : 0.45;
+        ctx.strokeStyle = meta.accent;
+        ctx.globalAlpha = pulse;
+        ctx.lineWidth = isTurn ? 2.4 : 1.5;
+        ctx.beginPath();
+        ctx.ellipse(x, baseY - 2, 14, 5.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        if (figAsset) {
+          ctx.save();
+          ctx.translate(x, baseY + hopY);
+          if (rotation !== 0) ctx.rotate(rotation);
+          if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
+          ctx.drawImage(figAsset, -figSize / 2, -figSize, figSize, figSize);
+          ctx.restore();
         } else {
-          ctx.shadowColor = "rgba(0,0,0,0.3)";
-          ctx.shadowBlur = 6;
-          ctx.fillStyle = role === "counselor" ? "#305e62" : "#bd6d36";
+          const fallbackY = baseY - 16 + hopY;
+          ctx.save();
+          ctx.shadowColor = "rgba(20, 32, 26, 0.38)";
+          ctx.shadowBlur = 8;
+          ctx.shadowOffsetY = 3;
+          ctx.fillStyle = meta.accent;
           ctx.beginPath();
-          ctx.arc(x, y, 14, 0, Math.PI * 2);
+          ctx.arc(x, fallbackY, 14, 0, Math.PI * 2);
           ctx.fill();
-          ctx.shadowBlur = 0;
+          ctx.restore();
+
           ctx.strokeStyle = "#fff";
           ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(x, fallbackY, 14, 0, Math.PI * 2);
           ctx.stroke();
 
           ctx.fillStyle = "#fff";
           ctx.font = "bold 13px sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(role === "counselor" ? "C" : "Y", x, y + 1);
+          ctx.fillText(role === "counselor" ? "C" : "Y", x, fallbackY + 1);
         }
       }
 
-      if (progress < 1) frame = requestAnimationFrame(draw);
-      else onAnimation?.(false);
+      if (!reduced || progress < 1) frame = requestAnimationFrame(draw);
     };
 
     frame = requestAnimationFrame(draw);

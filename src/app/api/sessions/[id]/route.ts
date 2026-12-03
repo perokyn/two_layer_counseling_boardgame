@@ -26,10 +26,12 @@ export async function POST(request: Request, context: Context) {
           "roll",
           "dismiss",
           "override",
+          "figure",
         ]),
         role: z.enum(["client", "counselor"]),
         version: z.number().int().nonnegative(),
         setup: setupSchema.optional(),
+        figure: z.enum(["fox", "bunny", "bear", "otter"]).optional(),
       })
       .parse(await request.json());
     const { session, role } = await participant(id, input.role);
@@ -76,9 +78,24 @@ export async function POST(request: Request, context: Context) {
             session.step_count,
             randomInt,
           ),
-          game_state: initialState(Date.now()),
+          game_state: initialState(
+            Date.now(),
+            session.game_state?.clientFigure,
+          ),
         };
       }
+    } else if (input.action === "figure") {
+      if (role !== "client")
+        throw new HttpError("Client access required.", 403);
+      if (!input.figure)
+        throw new HttpError("Choose a companion figure.", 400);
+      if (!["client_waiting", "in_game"].includes(session.status))
+        throw new HttpError("Cannot change figure right now.", 400);
+      patch = {
+        game_state: session.game_state
+          ? { ...session.game_state, clientFigure: input.figure }
+          : { clientFigure: input.figure },
+      };
     } else {
       if (session.status !== "in_game")
         throw new HttpError("The game is not active.");

@@ -1,12 +1,14 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Pusher from "pusher-js";
 import { Shell } from "./shell";
 import { Notes } from "./notes";
 import { Questions } from "./questions";
 import { Modal } from "./modal";
 import { request } from "@/lib/http";
 import type { Question, SessionView } from "@/lib/game";
+import { getClientFigure } from "@/lib/figures";
 export function Dashboard() {
   const router = useRouter();
   const [clientNumber, setClientNumber] = useState("");
@@ -31,19 +33,52 @@ export function Dashboard() {
       .catch((e) => setError(e.message));
     return () => clearInterval(timer);
   }, []);
+  const canSubscribe = !!session?.id && session.status !== "pending";
   useEffect(() => {
     if (!session?.id) return;
-    const timer = setInterval(
-      () =>
-        request<SessionView>(`/api/sessions/${session.id}?role=counselor`)
-          .then((s) =>
-            setSession((old) => (!old || s.version >= old.version ? s : old)),
-          )
-          .catch((e) => setError(e.message)),
-      3000,
-    );
-    return () => clearInterval(timer);
-  }, [session?.id]);
+    let alive = true;
+    const refresh = () =>
+      request<SessionView>(`/api/sessions/${session.id}?role=counselor`)
+        .then((s) => {
+          if (!alive) return;
+          setSession((old) => (!old || s.version >= old.version ? s : old));
+          setError("");
+        })
+        .catch((e) => {
+          if (alive) setError(e.message);
+        });
+    const timer = setInterval(refresh, 3000);
+    const onFocus = () => refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    let pusher: Pusher | undefined;
+    if (
+      canSubscribe &&
+      process.env.NEXT_PUBLIC_PUSHER_KEY &&
+      process.env.NEXT_PUBLIC_PUSHER_CLUSTER
+    ) {
+      pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY, {
+        cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER,
+        channelAuthorization: {
+          endpoint: "/api/pusher/auth?role=counselor",
+          transport: "ajax",
+        },
+      });
+      const channel = pusher.subscribe(`presence-session-${session.id}`);
+      channel.bind("game-state-sync", refresh);
+      channel.bind("pusher:subscription_succeeded", refresh);
+    }
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      pusher?.disconnect();
+    };
+  }, [session?.id, canSubscribe]);
   const locked =
     !!session &&
     ["client_waiting", "in_game", "finished"].includes(session.status);
@@ -58,7 +93,7 @@ export function Dashboard() {
     JSON.stringify(session.attached_questions) === JSON.stringify(questions) &&
     session.client_number === clientNumber &&
     session.step_count === steps;
-  async function run(fn: () => Promise<void>) {
+  async function run(fn: () => Promise<unknown>) {
     setBusy(true);
     setError("");
     setMessage("");
@@ -70,12 +105,15 @@ export function Dashboard() {
       setBusy(false);
     }
   }
-  async function sessionAction(action: string) {
-    if (!session) return;
-    const next = await request<SessionView>(`/api/sessions/${session.id}`, {
+  async function sessionAction(
+    action: string,
+    target: SessionView | null = session,
+  ) {
+    if (!target) return;
+    const next = await request<SessionView>(`/api/sessions/${target.id}`, {
       action,
       role: "counselor",
-      version: session.version,
+      version: target.version,
     });
     setSession(next);
     return next;
@@ -87,7 +125,7 @@ export function Dashboard() {
     setSteps(s.step_count ?? 30);
     setMessage("Session restored. Load previous notes when needed.");
   }
-  async function attach() {
+  async function attach(): Promise<SessionView> {
     const setup = {
       client_number: clientNumber.trim(),
       questions: questions.map((q, i) => ({ ...q, order: i })),
@@ -108,6 +146,7 @@ export function Dashboard() {
     );
     setSession(next);
     setMessage("Questions attached. Your invitation is ready to generate.");
+    return next;
   }
   const remaining = session?.code_expires_at
     ? Math.max(0, Math.ceil((Date.parse(session.code_expires_at) - now) / 1000))
@@ -246,10 +285,9 @@ export function Dashboard() {
               disabled={busy || !valid || locked}
               onClick={() =>
                 run(async () => {
-                  if (!attached && valid && !locked) {
-                    await attach();
-                  }
-                  await sessionAction("code");
+                  const current =
+                    !attached && valid && !locked ? await attach() : session;
+                  await sessionAction("code", current);
                   setMessage(
                     "Code generated. Share it by email or your preferred medium.",
                   );
@@ -369,6 +407,14 @@ export function Dashboard() {
               {session?.is_used ? "✓" : "○"} Client has joined
               {session?.client_name ? ` · ${session.client_name}` : ""}
             </p>
+            {session?.is_used && (
+              <p>
+                {session.game_state?.clientFigure ? "✓" : "○"} Companion chosen
+                {session.game_state?.clientFigure
+                  ? ` · ${getClientFigure(session.game_state.clientFigure).name}`
+                  : ""}
+              </p>
+            )}
           </div>
           <button
             className="wide"

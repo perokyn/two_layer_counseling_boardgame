@@ -15,6 +15,12 @@ import {
   type Role,
   type SessionView,
 } from "@/lib/game";
+import {
+  CLIENT_FIGURES,
+  COUNSELOR_FIGURE,
+  getClientFigure,
+  type ClientFigureId,
+} from "@/lib/figures";
 function sample(): SessionView {
   const questions = [
     "What is something you’re carrying with you today?",
@@ -55,6 +61,10 @@ export function GameRoom({
   const [animating, setAnimating] = useState(false);
   const [sidebar, setSidebar] = useState(true);
   const [clock, setClock] = useState(true);
+  const [selectedFigure, setSelectedFigure] = useState<ClientFigureId>(
+    initial?.game_state?.clientFigure ?? "fox",
+  );
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [connection, setConnection] = useState(
     demo ? "Local preview" : "Connecting…",
   );
@@ -64,6 +74,11 @@ export function GameRoom({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [demo]);
+  useEffect(() => {
+    if (session?.game_state?.clientFigure) {
+      setSelectedFigure(session.game_state.clientFigure);
+    }
+  }, [session?.game_state?.clientFigure]);
   useEffect(() => {
     if (demo || !initial) return;
     let alive = true;
@@ -154,18 +169,59 @@ export function GameRoom({
       setBusy(false);
     }
   }
+  async function chooseFigure(figure: ClientFigureId) {
+    if (!session) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (demo) {
+        setSession({
+          ...session,
+          game_state: {
+            ...session.game_state!,
+            clientFigure: figure,
+          },
+          version: session.version + 1,
+        });
+      } else {
+        const next = await request<SessionView>(`/api/sessions/${session.id}`, {
+          action: "figure",
+          role: "client",
+          version: session.version,
+          figure,
+        });
+        setSession((old) => (!old || next.version >= old.version ? next : old));
+      }
+      setSelectedFigure(figure);
+      setPickerOpen(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const state = session?.game_state,
     board = session?.board_config,
-    popup = state?.popup;
+    activeState =
+      state && "positions" in state && state.positions ? state : null,
+    popup = activeState?.popup;
   const question = board?.questions.find((q) => q.id === popup?.questionId);
   const owner = popup?.owner === role;
   const override =
     role === "counselor" &&
     popup?.owner === "client" &&
     now - popup.openedAt > 90_000;
-  const elapsed = state
-    ? Math.max(0, Math.floor((now - state.startedAt) / 1000))
+  const elapsed = activeState?.startedAt
+    ? Math.max(0, Math.floor((now - activeState.startedAt) / 1000))
     : 0;
+  const currentClientFigure = getClientFigure(state?.clientFigure);
+  const showFigureModal =
+    !popup &&
+    ((role === "client" &&
+      !!session &&
+      !state?.clientFigure &&
+      session.status !== "finished") ||
+      pickerOpen);
   return (
     <Shell
       tag={demo ? "An invitation to explore" : "A shared space to connect"}
@@ -199,6 +255,17 @@ export function GameRoom({
               </select>
             </label>
           )}
+          {role === "client" && session && session.status !== "finished" && (
+            <button
+              className="secondary small"
+              onClick={() => {
+                setSelectedFigure(currentClientFigure.id);
+                setPickerOpen(true);
+              }}
+            >
+              Change companion
+            </button>
+          )}
           {role === "counselor" && (
             <>
               <button
@@ -224,7 +291,7 @@ export function GameRoom({
           {error}
         </p>
       )}
-      {!state || !board ? (
+      {!activeState || !board ? (
         <section className="waiting panel">
           <div className="waiting-orbit">✦</div>
           <p className="eyebrow">YOU’RE IN THE RIGHT PLACE</p>
@@ -237,6 +304,28 @@ export function GameRoom({
             Get comfortable. Your board will appear here when the session
             begins.
           </p>
+          {role === "client" && state?.clientFigure && (
+            <div className="waiting-companion">
+              <img
+                className="figure-avatar"
+                src={currentClientFigure.src}
+                alt={currentClientFigure.name}
+              />
+              <span>
+                Playing as <strong>{currentClientFigure.name}</strong>
+              </span>
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setSelectedFigure(currentClientFigure.id);
+                  setPickerOpen(true);
+                }}
+              >
+                Change
+              </button>
+            </div>
+          )}
         </section>
       ) : (
         <div
@@ -245,46 +334,59 @@ export function GameRoom({
           <section className="board-panel">
             <div className="board-top">
               <div
-                className={`player ${state.turn === "counselor" ? "active" : ""}`}
+                className={`player ${activeState.turn === "counselor" ? "active" : ""}`}
               >
-                <span className="pawn-dot counselor" />
+                <img
+                  className="figure-avatar"
+                  src={COUNSELOR_FIGURE.src}
+                  alt={COUNSELOR_FIGURE.name}
+                />
                 <div>
                   Counselor
                   <small>
-                    {state.stuck.counselor
+                    {activeState.stuck.counselor
                       ? "Resting next turn"
-                      : `Step ${state.positions.counselor + 1}`}
+                      : `Step ${activeState.positions.counselor + 1}`}
                   </small>
                 </div>
-                {state.turn === "counselor" && !state.winner && (
+                {activeState.turn === "counselor" && !activeState.winner && (
                   <span className="pill">
                     {role === "counselor" ? "Your turn" : "Their turn"}
                   </span>
                 )}
               </div>
               <span className="muted">
-                {state.completed.length} / {board.questions.length} reflections
+                {activeState.completed.length} / {board.questions.length}{" "}
+                reflections
               </span>
               <div
-                className={`player ${state.turn === "client" ? "active" : ""}`}
+                className={`player ${activeState.turn === "client" ? "active" : ""}`}
               >
-                <span className="pawn-dot client" />
+                <img
+                  className="figure-avatar"
+                  src={currentClientFigure.src}
+                  alt={currentClientFigure.name}
+                />
                 <div>
                   {session?.client_name ?? "Client"}
                   <small>
-                    {state.stuck.client
+                    {activeState.stuck.client
                       ? "Resting next turn"
-                      : `Step ${state.positions.client + 1}`}
+                      : `Step ${activeState.positions.client + 1}`}
                   </small>
                 </div>
-                {state.turn === "client" && !state.winner && (
+                {activeState.turn === "client" && !activeState.winner && (
                   <span className="pill">
                     {role === "client" ? "Your turn" : "Their turn"}
                   </span>
                 )}
               </div>
             </div>
-            <Board board={board} state={state} onAnimation={setAnimating} />
+            <Board
+              board={board}
+              state={activeState}
+              onAnimation={setAnimating}
+            />
             <div className="board-legend">
               <span>
                 <i style={{ background: "#dfad58" }} />
@@ -304,7 +406,7 @@ export function GameRoom({
               </span>
               <span className="muted">
                 {demo
-                  ? "Placeholder artwork"
+                  ? "Interactive preview"
                   : "Take your time. There is no rush."}
               </span>
             </div>
@@ -312,36 +414,38 @@ export function GameRoom({
               <div
                 className="dice"
                 aria-label={
-                  state.lastRoll ? `Rolled ${state.lastRoll}` : "Dice ready"
+                  activeState.lastRoll
+                    ? `Rolled ${activeState.lastRoll}`
+                    : "Dice ready"
                 }
               >
-                {state.lastRoll
-                  ? ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"][state.lastRoll - 1]
+                {activeState.lastRoll
+                  ? ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"][activeState.lastRoll - 1]
                   : "⚄"}
               </div>
               <div className="turn-copy">
                 <h3>
-                  {state.winner
+                  {activeState.winner
                     ? "A journey worth sharing."
-                    : state.turn === role
+                    : activeState.turn === role
                       ? "Your next step awaits."
                       : "A moment to listen."}
                 </h3>
-                <p aria-live="polite">{state.notice}</p>
+                <p aria-live="polite">{activeState.notice}</p>
               </div>
               <button
                 disabled={
                   busy ||
                   animating ||
                   !!popup ||
-                  !!state.winner ||
-                  state.turn !== role
+                  !!activeState.winner ||
+                  activeState.turn !== role
                 }
                 onClick={() => act("roll")}
               >
                 {busy || animating
                   ? "Moving…"
-                  : state.turn === role
+                  : activeState.turn === role
                     ? "Roll the dice ↗"
                     : "Waiting for your partner"}
               </button>
@@ -410,7 +514,69 @@ export function GameRoom({
           )}
         </Modal>
       )}
-      {state?.winner && !animating && (
+      {showFigureModal && (
+        <Modal
+          label="Choose your companion"
+          onClose={
+            state?.clientFigure ? () => setPickerOpen(false) : undefined
+          }
+        >
+          <div className="section-line">
+            <span className="eyebrow">CHOOSE YOUR COMPANION</span>
+            {state?.clientFigure && (
+              <button
+                type="button"
+                className="tool close"
+                aria-label="Close companion selection"
+                disabled={busy}
+                onClick={() => setPickerOpen(false)}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          <h2>Pick a friend for the journey.</h2>
+          <p className="muted">
+            Your companion walks beside you across the stepping stones. You can
+            change it anytime.
+          </p>
+          <div className="figure-grid" role="radiogroup" aria-label="Companion options">
+            {CLIENT_FIGURES.map((fig) => {
+              const selected = selectedFigure === fig.id;
+              return (
+                <button
+                  key={fig.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`figure-card ${selected ? "selected" : ""}`}
+                  onClick={() => setSelectedFigure(fig.id)}
+                >
+                  <img src={fig.src} alt={fig.name} />
+                  <strong>{fig.name}</strong>
+                  <small>{fig.tagline}</small>
+                </button>
+              );
+            })}
+          </div>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <button
+            type="button"
+            className="wide"
+            disabled={busy}
+            onClick={() => chooseFigure(selectedFigure)}
+          >
+            {busy
+              ? "Saving companion…"
+              : `Join with ${getClientFigure(selectedFigure).name} ↗`}
+          </button>
+        </Modal>
+      )}
+      {activeState?.winner && !animating && (
         <div className="finish-banner" role="status">
           <span>✦</span>
           <div>

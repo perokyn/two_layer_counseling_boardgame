@@ -1,3 +1,5 @@
+import type { ClientFigureId } from "./figures";
+
 export type Role = "counselor" | "client";
 export type Status =
   "pending" | "ready_to_join" | "client_waiting" | "in_game" | "finished";
@@ -29,6 +31,7 @@ export type GameState = {
   notice: string;
   startedAt: number;
   movement: { role: Role; path: number[]; fallback: number | null } | null;
+  clientFigure?: ClientFigureId;
 };
 export type SessionView = {
   id: string;
@@ -79,7 +82,10 @@ export function generateBoard(
   const seed = random(1_000_000_000) || 42;
   return { tiles, questions: structuredClone(questions), seed };
 }
-export function initialState(now: number): GameState {
+export function initialState(
+  now: number,
+  clientFigure?: ClientFigureId,
+): GameState {
   return {
     turn: "counselor",
     positions: { counselor: 0, client: 0 },
@@ -91,6 +97,7 @@ export function initialState(now: number): GameState {
     notice: "The counselor rolls first. Take your time together.",
     startedAt: now,
     movement: null,
+    ...(clientFigure ? { clientFigure } : {}),
   };
 }
 export function unanswered(board: Board, state: GameState) {
