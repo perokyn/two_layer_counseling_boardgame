@@ -3,25 +3,38 @@ export function Shell({
   children,
   tag = "A little progress, together",
   actions,
+  brandLink = true,
 }: {
   children: React.ReactNode;
   tag?: string;
   actions?: React.ReactNode;
+  brandLink?: boolean;
 }) {
+  const brandContent = (
+    <>
+      <span className="brand-mark">
+        a<span>↗</span>
+      </span>
+      <span>
+        along the way<small>SPACE TO CONNECT</small>
+      </span>
+    </>
+  );
   return (
     <>
       <header className="topbar">
-        <Link className="brand" href="/">
-          <span className="brand-mark">
-            a<span>↗</span>
-          </span>
-          <span>
-            along the way<small>SPACE TO CONNECT</small>
-          </span>
-        </Link>
+        {brandLink ? (
+          <Link className="brand" href="/">
+            {brandContent}
+          </Link>
+        ) : (
+          <div className="brand">{brandContent}</div>
+        )}
         <span className="top-tag">{tag}</span>
         <nav>
-          {actions ?? (
+          {actions !== undefined ? (
+            actions
+          ) : (
             <Link className="text-link" href="/counselor/login">
               Counselor access ↗
             </Link>

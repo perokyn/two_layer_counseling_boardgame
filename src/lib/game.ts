@@ -20,6 +20,12 @@ export type Popup = {
   openedAt: number;
   finishing: boolean;
 };
+export type MovementSegment = {
+  kind: "walk" | "bird" | "balloon";
+  from: number;
+  to: number;
+  path: number[];
+};
 export type GameState = {
   turn: Role;
   positions: Record<Role, number>;
@@ -30,7 +36,12 @@ export type GameState = {
   lastRoll: number | null;
   notice: string;
   startedAt: number;
-  movement: { role: Role; path: number[]; fallback: number | null } | null;
+  movement: {
+    role: Role;
+    path: number[];
+    fallback: number | null;
+    segments?: MovementSegment[];
+  } | null;
   clientFigure?: ClientFigureId;
 };
 export type SessionView = {
@@ -114,13 +125,27 @@ function endTurn(state: GameState) {
     state.notice += ` ${next === "client" ? "Client" : "Counselor"} rests this turn. Roll again.`;
   } else state.turn = next;
 }
-function walk(state: GameState, destination: number) {
+function walk(
+  state: GameState,
+  destination: number,
+  kind: MovementSegment["kind"] = "walk",
+) {
   const from = state.positions[state.turn];
+  if (destination === from) return;
   const direction = Math.sign(destination - from);
+  const segPath: number[] = [];
   for (let i = from; i !== destination;) {
     i += direction;
     state.movement!.path.push(i);
+    segPath.push(i);
   }
+  state.movement!.segments ??= [];
+  state.movement!.segments.push({
+    kind,
+    from,
+    to: destination,
+    path: segPath,
+  });
   state.positions[state.turn] = destination;
 }
 function showQuestion(
@@ -152,27 +177,30 @@ export function roll(
     throw new Error("Invalid dice or movement.");
   const state = structuredClone(previous);
   state.lastRoll = dice;
-  state.movement = { role, path: [], fallback: null };
+  state.movement = { role, path: [], fallback: null, segments: [] };
   state.notice = `${role === "client" ? "Client" : "Counselor"} rolled ${dice}.`;
   const finish = board.tiles.length - 1;
   const pending = unanswered(board, state);
-  let target = Math.min(finish, state.positions[role] + dice);
+  const startPos = state.positions[role];
+  let target = Math.min(finish, startPos + dice);
+  let redirectedBack = false;
   // A finish attempt within six steps of the earliest outstanding prompt redirects to it.
   if (
     target === finish &&
     pending.length &&
-    Math.abs(pending[0].index - state.positions[role]) <= 6
+    Math.abs(pending[0].index - startPos) <= 6
   ) {
     target = pending[0].index;
+    redirectedBack = target < startPos;
     state.movement.fallback = target;
-    const distance = Math.abs(target - state.positions[role]);
+    const distance = Math.abs(target - startPos);
     state.lastRoll = distance || dice;
-    state.notice = `Finish check: move ${target < state.positions[role] ? "back" : "forward"} ${distance} steps to the remaining question. The roll is adjusted to land exactly on it.`;
+    state.notice = `Finish check: move ${redirectedBack ? "back" : "forward"} ${distance} steps to the remaining question. The roll is adjusted to land exactly on it.`;
   }
-  walk(state, target);
+  walk(state, target, redirectedBack ? "balloon" : "walk");
   const tile = board.tiles[target];
   if (tile.kind === "forward") {
-    walk(state, Math.min(finish, target + forward));
+    walk(state, Math.min(finish, target + forward), "bird");
     state.notice += ` A tailwind carries you forward ${state.positions[role] - target} steps.`;
     target = state.positions[role];
     // Forward landings resolve questions and neutral fallback, but never chain action/trap effects.
@@ -199,7 +227,7 @@ export function roll(
   const skipped = pending.find((q) => q.index < target);
   if (neutral && skipped) {
     state.movement.fallback = target;
-    walk(state, skipped.index);
+    walk(state, skipped.index, "balloon");
     state.notice += ` This square becomes a reflection return. Move back to step ${skipped.index + 1}.`;
     showQuestion(state, skipped.id, now);
     return state;

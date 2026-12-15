@@ -1,8 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Pusher from "pusher-js";
 import { Board } from "./board";
+import { DiceTray, type RollSignal } from "./dice-tray";
+import { FarewellCelebration } from "./farewell-celebration";
 import { Shell } from "./shell";
 import { Notes } from "./notes";
 import { Modal } from "./modal";
@@ -59,6 +61,11 @@ export function GameRoom({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [animating, setAnimating] = useState(false);
+  const [diceRolling, setDiceRolling] = useState(false);
+  const [rollSignal, setRollSignal] = useState<RollSignal | null>(null);
+  const rollSeqRef = useRef(0);
+  const pendingSessionRef = useRef<SessionView | null>(null);
+  const lastVersionRef = useRef<number>(initial?.version ?? 0);
   const [sidebar, setSidebar] = useState(true);
   const [clock, setClock] = useState(true);
   const [selectedFigure, setSelectedFigure] = useState<ClientFigureId>(
@@ -86,6 +93,21 @@ export function GameRoom({
       request<SessionView>(`/api/sessions/${initial.id}?role=${role}`)
         .then((next) => {
           if (alive) {
+            if (
+              !pendingSessionRef.current &&
+              next.version > lastVersionRef.current &&
+              next.game_state?.movement &&
+              next.game_state?.lastRoll
+            ) {
+              setRollSignal({
+                id: ++rollSeqRef.current,
+                targetFace: next.game_state.lastRoll,
+              });
+            }
+            lastVersionRef.current = Math.max(
+              lastVersionRef.current,
+              next.version,
+            );
             setSession((old) =>
               !old || next.version > old.version ? next : old,
             );
@@ -130,25 +152,95 @@ export function GameRoom({
       pusher?.disconnect();
     };
   }, [demo, initial, role]);
+  function handleRollLanded(id: number) {
+    const next = pendingSessionRef.current;
+    pendingSessionRef.current = null;
+    if (next) {
+      lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
+      setSession((old) => (!old || next.version >= old.version ? next : old));
+    }
+    setRollSignal((cur) => (cur?.id === id ? cur : cur));
+    setDiceRolling(false);
+    setBusy(false);
+  }
+  function resetPreview() {
+    pendingSessionRef.current = null;
+    setDiceRolling(false);
+    setRollSignal(null);
+    setAnimating(false);
+    setSession(sample());
+    setRole("counselor");
+  }
   async function act(action: "roll" | "dismiss" | "override") {
     if (!session) return;
     setBusy(true);
     setError("");
-    try {
-      if (demo) {
-        const board = session.board_config!,
-          state = session.game_state!;
-        const next =
-          action === "roll"
-            ? roll(
-                board,
-                state,
+    if (action === "roll") {
+      const rollId = ++rollSeqRef.current;
+      const reduced = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      if (!reduced) {
+        setDiceRolling(true);
+        setRollSignal({ id: rollId, targetFace: null });
+      }
+      try {
+        const next: SessionView = demo
+          ? (() => {
+              const nextState = roll(
+                session.board_config!,
+                session.game_state!,
                 role,
                 Math.floor(Math.random() * 6) + 1,
                 Math.floor(Math.random() * 3) + 1,
                 Date.now(),
-              )
-            : dismiss(board, state, role, Date.now(), action === "override");
+              );
+              return {
+                ...session,
+                game_state: nextState,
+                version: session.version + 1,
+                status: nextState.winner ? "finished" : "in_game",
+              };
+            })()
+          : await request<SessionView>(`/api/sessions/${session.id}`, {
+              action: "roll",
+              role,
+              version: session.version,
+            });
+        if (reduced) {
+          lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
+          setSession((old) =>
+            !old || next.version >= old.version ? next : old,
+          );
+          setDiceRolling(false);
+          setBusy(false);
+        } else {
+          pendingSessionRef.current = next;
+          setRollSignal({
+            id: rollId,
+            targetFace: next.game_state?.lastRoll ?? 1,
+          });
+        }
+      } catch (e) {
+        pendingSessionRef.current = null;
+        setDiceRolling(false);
+        setRollSignal(null);
+        setBusy(false);
+        setError((e as Error).message);
+      }
+      return;
+    }
+    try {
+      if (demo) {
+        const board = session.board_config!,
+          state = session.game_state!;
+        const next = dismiss(
+          board,
+          state,
+          role,
+          Date.now(),
+          action === "override",
+        );
         setSession({
           ...session,
           game_state: next,
@@ -161,6 +253,7 @@ export function GameRoom({
           role,
           version: session.version,
         });
+        lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
         setSession((old) => (!old || next.version >= old.version ? next : old));
       }
     } catch (e) {
@@ -225,13 +318,16 @@ export function GameRoom({
   return (
     <Shell
       tag={demo ? "An invitation to explore" : "A shared space to connect"}
+      brandLink={demo || role === "counselor"}
       actions={
-        <Link
-          className="text-link"
-          href={role === "counselor" && !demo ? "/counselor/dashboard" : "/"}
-        >
-          {role === "counselor" && !demo ? "← Workspace" : "← Home"}
-        </Link>
+        role === "client" && !demo ? null : (
+          <Link
+            className="text-link"
+            href={role === "counselor" && !demo ? "/counselor/dashboard" : "/"}
+          >
+            {role === "counselor" && !demo ? "← Workspace" : "← Home"}
+          </Link>
+        )
       }
     >
       <div className="room-heading">
@@ -410,46 +506,37 @@ export function GameRoom({
                   : "Take your time. There is no rush."}
               </span>
             </div>
-            <div className="game-controls">
-              <div
-                className="dice"
-                aria-label={
-                  activeState.lastRoll
-                    ? `Rolled ${activeState.lastRoll}`
-                    : "Dice ready"
-                }
-              >
-                {activeState.lastRoll
-                  ? ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"][activeState.lastRoll - 1]
-                  : "⚄"}
-              </div>
-              <div className="turn-copy">
-                <h3>
-                  {activeState.winner
-                    ? "A journey worth sharing."
-                    : activeState.turn === role
-                      ? "Your next step awaits."
-                      : "A moment to listen."}
-                </h3>
-                <p aria-live="polite">{activeState.notice}</p>
-              </div>
-              <button
-                disabled={
-                  busy ||
-                  animating ||
-                  !!popup ||
-                  !!activeState.winner ||
-                  activeState.turn !== role
-                }
-                onClick={() => act("roll")}
-              >
-                {busy || animating
-                  ? "Moving…"
+            <DiceTray
+              face={activeState.lastRoll}
+              rollSignal={rollSignal}
+              headline={
+                activeState.winner
+                  ? "A journey worth sharing."
                   : activeState.turn === role
-                    ? "Roll the dice ↗"
-                    : "Waiting for your partner"}
-              </button>
-            </div>
+                    ? "Your next step awaits."
+                    : "A moment to listen."
+              }
+              notice={activeState.notice}
+              buttonLabel={
+                diceRolling
+                  ? "Rolling…"
+                  : busy || animating
+                    ? "Moving…"
+                    : activeState.turn === role
+                      ? "Roll the dice ↗"
+                      : "Waiting for your partner"
+              }
+              disabled={
+                busy ||
+                animating ||
+                diceRolling ||
+                !!popup ||
+                !!activeState.winner ||
+                activeState.turn !== role
+              }
+              onRoll={() => act("roll")}
+              onRollLanded={handleRollLanded}
+            />
             {clock && role === "counselor" && (
               <div className="clock-strip">
                 <span>{now ? new Date(now).toLocaleTimeString() : ""}</span>
@@ -475,7 +562,7 @@ export function GameRoom({
           )}
         </div>
       )}
-      {popup && question && !animating && (
+      {popup && question && !animating && !diceRolling && (
         <Modal
           label="Shared reflection"
           onClose={owner && !busy ? () => act("dismiss") : undefined}
@@ -576,35 +663,35 @@ export function GameRoom({
           </button>
         </Modal>
       )}
-      {activeState?.winner && !animating && (
-        <div className="finish-banner" role="status">
-          <span>✦</span>
-          <div>
-            <h2>Every step brought you here.</h2>
-            <p>
-              All reflections complete. Take a moment to celebrate the
-              conversation.
-            </p>
+      {activeState?.winner && !animating && !diceRolling && (
+        role === "client" ? (
+          <FarewellCelebration
+            clientName={session?.client_name ?? null}
+            clientFigure={activeState.clientFigure}
+            demo={demo}
+            onDemoRestart={resetPreview}
+          />
+        ) : (
+          <div className="finish-banner" role="status">
+            <span>✦</span>
+            <div>
+              <h2>Every step brought you here.</h2>
+              <p>
+                All reflections complete. Take a moment to celebrate the
+                conversation.
+              </p>
+            </div>
+            {demo ? (
+              <button className="secondary" onClick={resetPreview}>
+                Explore again
+              </button>
+            ) : (
+              <Link className="button secondary" href="/counselor/dashboard">
+                Wrap up ↗
+              </Link>
+            )}
           </div>
-          {demo ? (
-            <button
-              className="secondary"
-              onClick={() => {
-                setSession(sample());
-                setRole("counselor");
-              }}
-            >
-              Explore again
-            </button>
-          ) : (
-            <Link
-              className="button secondary"
-              href={role === "counselor" ? "/counselor/dashboard" : "/"}
-            >
-              Wrap up ↗
-            </Link>
-          )}
-        </div>
+        )
       )}
       {demo && (
         <p className="preview-link">
@@ -612,13 +699,7 @@ export function GameRoom({
             Local preview · switch between both players to explore the rules.
             Live sessions keep each player in their own view.
           </span>
-          <button
-            className="text-link"
-            onClick={() => {
-              setSession(sample());
-              setRole("counselor");
-            }}
-          >
+          <button className="text-link" onClick={resetPreview}>
             Restart preview
           </button>
         </p>

@@ -1,14 +1,49 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Pusher from "pusher-js";
 import { Shell } from "./shell";
 import { Notes } from "./notes";
 import { Questions } from "./questions";
 import { Modal } from "./modal";
+import { Walkthrough, type WalkthroughStep } from "./walkthrough";
 import { request } from "@/lib/http";
 import type { Question, SessionView } from "@/lib/game";
 import { getClientFigure } from "@/lib/figures";
+import { formatClientJoinUrl, isLoopbackOrigin } from "@/lib/invite";
+
+const TOUR_STORAGE_KEY = "along-the-way:counselor-tour-v1";
+
+const WALKTHROUGH_STEPS: readonly WalkthroughStep[] = [
+  {
+    target: "client-notes",
+    title: "1. Enter client number & private notes",
+    body: "Start by typing a Client number (e.g. CL-1042). You can load past notes or save private clinical notes here—they belong strictly to your counselor account and are never shared with clients.",
+  },
+  {
+    target: "board-setup",
+    title: "2. Set board length & attach questions",
+    body: "Choose how many steps the path will have (between your question count + 10 and 160), add or load your prompts, and click Attach setup to session. Setup locks automatically once your client joins.",
+  },
+  {
+    target: "invite-code",
+    title: "3. Generate & share the invitation code",
+    body: "After attaching your setup, click Generate invitation code to create a single-use 10-character code valid for 10 minutes. Copy the code and send it to your client via email, chat, or video call—the app does not send invitations automatically.",
+    tip: "Need more time? Generating a replacement code invalidates any unclaimed code and resets the 10-minute timer.",
+  },
+  {
+    target: "client-link",
+    title: "4. Copy & send the client game link",
+    body: "Use Copy link to share the exact client login URL alongside the code. Once you generate an invitation code, the link automatically includes ?code=… so your client only needs to enter their name and pick a companion.",
+  },
+  {
+    target: "start-journey",
+    title: "5. Wait for your client, then start",
+    body: "You can only click Start the journey after your client claims the code and enters the waiting room. Watch the checklist—as soon as ✓ Client has joined appears, Start the journey unlocks and launches the shared board for both of you.",
+    tip: "While you wait, your client picks their companion animal and sees a calm waiting screen until you start.",
+  },
+];
+
 export function Dashboard() {
   const router = useRouter();
   const [clientNumber, setClientNumber] = useState("");
@@ -17,6 +52,9 @@ export function Dashboard() {
   const [session, setSession] = useState<SessionView | null>(null);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [now, setNow] = useState(0);
+  const [origin, setOrigin] = useState("");
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourTriggerRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -27,6 +65,14 @@ export function Dashboard() {
   >([]);
   useEffect(() => {
     setNow(Date.now());
+    setOrigin(window.location.origin);
+    try {
+      if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
+        setTourOpen(true);
+      }
+    } catch {
+      /* Ignore storage access restrictions */
+    }
     const timer = setInterval(() => setNow(Date.now()), 1000);
     request<SessionView[]>("/api/sessions")
       .then(setSessions)
@@ -151,22 +197,47 @@ export function Dashboard() {
   const remaining = session?.code_expires_at
     ? Math.max(0, Math.ceil((Date.parse(session.code_expires_at) - now) / 1000))
     : 0;
+  const clientUrl = origin
+    ? formatClientJoinUrl(
+        origin,
+        session?.session_code,
+        Boolean(remaining && !session?.is_used),
+      )
+    : "/client/login";
+  function closeTour() {
+    setTourOpen(false);
+    try {
+      localStorage.setItem(TOUR_STORAGE_KEY, "seen");
+    } catch {
+      /* Ignore storage access restrictions */
+    }
+  }
   return (
     <Shell
       tag="Your counselor workspace"
       actions={
-        <button
-          className="text-link"
-          onClick={() =>
-            run(async () => {
-              await request("/api/auth", { action: "logout" });
-              router.push("/counselor/login");
-              router.refresh();
-            })
-          }
-        >
-          Sign out ↗
-        </button>
+        <div className="row">
+          <button
+            ref={tourTriggerRef}
+            type="button"
+            className="secondary small"
+            onClick={() => setTourOpen(true)}
+          >
+            Walkthrough guide
+          </button>
+          <button
+            className="text-link"
+            onClick={() =>
+              run(async () => {
+                await request("/api/auth", { action: "logout" });
+                router.push("/counselor/login");
+                router.refresh();
+              })
+            }
+          >
+            Sign out ↗
+          </button>
+        </div>
       }
     >
       <div className="page-heading">
@@ -235,73 +306,110 @@ export function Dashboard() {
               <p>A private space for your practice</p>
             </div>
           </div>
-          <label>
-            Client number
-            <input
-              value={clientNumber}
-              disabled={locked}
-              maxLength={100}
-              placeholder="e.g. CL-1042"
-              onChange={(e) => setClientNumber(e.target.value)}
-            />
-          </label>
-          <Notes clientNumber={clientNumber} />
+          <div data-tour="client-notes">
+            <label>
+              Client number
+              <input
+                value={clientNumber}
+                disabled={locked}
+                maxLength={100}
+                placeholder="e.g. CL-1042"
+                onChange={(e) => setClientNumber(e.target.value)}
+              />
+            </label>
+            <Notes clientNumber={clientNumber} />
+          </div>
           <div className="invitation">
-            <p className="eyebrow">INVITE YOUR CLIENT</p>
-            <h3>A small code. A shared journey.</h3>
-            <p className="muted">
-              Attach your questions first, then share the code with your client.
-            </p>
-            {session?.session_code && (
-              <div className="code-box">
-                <strong>{session.session_code}</strong>
-                <span>
-                  {session.is_used
-                    ? "Client has joined"
-                    : remaining
-                      ? `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`
-                      : "Expired — generate a new code"}
-                </span>
+            <div data-tour="invite-code">
+              <p className="eyebrow">INVITE YOUR CLIENT</p>
+              <h3>A small code. A shared journey.</h3>
+              <p className="muted">
+                Attach your questions first, then generate a code and share it
+                with your client.
+              </p>
+              {session?.session_code && (
+                <div className="code-box">
+                  <strong>{session.session_code}</strong>
+                  <span>
+                    {session.is_used
+                      ? "Client has joined"
+                      : remaining
+                        ? `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`
+                        : "Expired — generate a new code"}
+                  </span>
+                  <button
+                    className="secondary small"
+                    disabled={!remaining || session.is_used}
+                    onClick={() =>
+                      run(async () => {
+                        await navigator.clipboard.writeText(
+                          session.session_code!,
+                        );
+                        setMessage(
+                          "Code copied. Share it directly with your client.",
+                        );
+                      })
+                    }
+                  >
+                    Copy code
+                  </button>
+                </div>
+              )}
+              <button
+                className="secondary wide"
+                disabled={busy || !valid || locked}
+                onClick={() =>
+                  run(async () => {
+                    const current =
+                      !attached && valid && !locked ? await attach() : session;
+                    await sessionAction("code", current);
+                    setMessage(
+                      "Code generated. Share the code and link by email or your preferred medium.",
+                    );
+                  })
+                }
+              >
+                {session?.session_code
+                  ? "Replace invitation code"
+                  : "Generate invitation code"}{" "}
+                ↗
+              </button>
+            </div>
+            <div className="invite-link-box" data-tour="client-link">
+              <label htmlFor="client-join-url">Client join link</label>
+              <div className="invite-link-row">
+                <input
+                  id="client-join-url"
+                  readOnly
+                  value={clientUrl}
+                  aria-label="Client join link"
+                  onFocus={(e) => e.currentTarget.select()}
+                />
                 <button
+                  type="button"
                   className="secondary small"
-                  disabled={!remaining || session.is_used}
                   onClick={() =>
                     run(async () => {
-                      await navigator.clipboard.writeText(
-                        session.session_code!,
-                      );
+                      await navigator.clipboard.writeText(clientUrl);
                       setMessage(
-                        "Code copied. Share it directly with your client.",
+                        "Client join link copied. Share it along with your invitation code.",
                       );
                     })
                   }
                 >
-                  Copy code
+                  Copy link
                 </button>
               </div>
-            )}
-            <button
-              className="secondary wide"
-              disabled={busy || !valid || locked}
-              onClick={() =>
-                run(async () => {
-                  const current =
-                    !attached && valid && !locked ? await attach() : session;
-                  await sessionAction("code", current);
-                  setMessage(
-                    "Code generated. Share it by email or your preferred medium.",
-                  );
-                })
-              }
-            >
-              {session?.session_code
-                ? "Replace invitation code"
-                : "Generate invitation code"}{" "}
-              ↗
-            </button>
+              {origin && isLoopbackOrigin(origin) && (
+                <p className="muted tiny">
+                  Local preview link — works on this computer only. Use your
+                  deployed URL for remote clients.
+                </p>
+              )}
+            </div>
           </div>
         </section>
-        <section className="panel questions-panel">
+        <section className="panel questions-panel" data-tour="board-setup">
           <div className="panel-title">
             <span className="number">02</span>
             <div>
@@ -400,42 +508,44 @@ export function Dashboard() {
                 : "Setup not attached yet"}
             </span>
           </div>
-          <div className="checklist">
-            <p>{attached ? "✓" : "○"} Setup attached</p>
-            <p>{session?.session_code ? "✓" : "○"} Invitation generated</p>
-            <p>
-              {session?.is_used ? "✓" : "○"} Client has joined
-              {session?.client_name ? ` · ${session.client_name}` : ""}
-            </p>
-            {session?.is_used && (
+          <div data-tour="start-journey">
+            <div className="checklist">
+              <p>{attached ? "✓" : "○"} Setup attached</p>
+              <p>{session?.session_code ? "✓" : "○"} Invitation generated</p>
               <p>
-                {session.game_state?.clientFigure ? "✓" : "○"} Companion chosen
-                {session.game_state?.clientFigure
-                  ? ` · ${getClientFigure(session.game_state.clientFigure).name}`
-                  : ""}
+                {session?.is_used ? "✓" : "○"} Client has joined
+                {session?.client_name ? ` · ${session.client_name}` : ""}
               </p>
-            )}
+              {session?.is_used && (
+                <p>
+                  {session.game_state?.clientFigure ? "✓" : "○"} Companion chosen
+                  {session.game_state?.clientFigure
+                    ? ` · ${getClientFigure(session.game_state.clientFigure).name}`
+                    : ""}
+                </p>
+              )}
+            </div>
+            <button
+              className="wide"
+              disabled={
+                busy ||
+                (!["in_game", "finished"].includes(session?.status ?? "") &&
+                  session?.status !== "client_waiting")
+              }
+              onClick={() =>
+                run(async () => {
+                  if (session?.status === "client_waiting")
+                    await sessionAction("start");
+                  router.push(`/counselor/game/${session!.id}`);
+                })
+              }
+            >
+              {session?.status === "in_game"
+                ? "Return to game"
+                : "Start the journey"}{" "}
+              ↗
+            </button>
           </div>
-          <button
-            className="wide"
-            disabled={
-              busy ||
-              (!["in_game", "finished"].includes(session?.status ?? "") &&
-                session?.status !== "client_waiting")
-            }
-            onClick={() =>
-              run(async () => {
-                if (session?.status === "client_waiting")
-                  await sessionAction("start");
-                router.push(`/counselor/game/${session!.id}`);
-              })
-            }
-          >
-            {session?.status === "in_game"
-              ? "Return to game"
-              : "Start the journey"}{" "}
-            ↗
-          </button>
           <p className="muted tiny">
             The counselor rolls first. There is always time to pause.
           </p>
@@ -530,6 +640,12 @@ export function Dashboard() {
           )}
         </Modal>
       )}
+      <Walkthrough
+        open={tourOpen}
+        steps={WALKTHROUGH_STEPS}
+        onClose={closeTour}
+        returnFocusTo={tourTriggerRef}
+      />
     </Shell>
   );
 }

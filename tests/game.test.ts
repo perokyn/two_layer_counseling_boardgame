@@ -10,41 +10,87 @@ import {
   type GameState,
 } from "../src/lib/game";
 import { track, gridTrack, animatedPoint } from "../src/lib/geometry";
+import {
+  DICE_FACES,
+  bounceHeight,
+  rotateVec3,
+  targetQuatForFace,
+} from "../src/lib/dice3d";
+import {
+  buildAnimationTimeline,
+  resolveSegments,
+  sampleBoardAnimation,
+} from "../src/lib/board-animations";
 
-test("gridTrack generates deterministic 50px tile grid layout with valid piece types", () => {
-  const seed = 98765;
-  const g1 = gridTrack(30, seed);
-  const g2 = gridTrack(30, seed);
-  assert.equal(g1.tiles.length, 30);
-  assert.deepEqual(g1.tiles, g2.tiles);
-  for (const step of g1.tiles) {
-    assert.ok(step.col >= 0 && step.col < 32);
-    assert.ok(step.row >= 0 && step.row < 18);
-    assert.equal(step.x, step.col * 50 + 25);
-    assert.equal(step.y, step.row * 50 + 25);
+const VALID_PIECES = [
+  "straight-h",
+  "straight-v",
+  "turn-left",
+  "turn-right",
+  "turn-down-left",
+  "turn-down-right",
+];
+
+function assertGridGeometry(
+  count: number,
+  seed: number,
+  width: number,
+  height: number,
+) {
+  const g = gridTrack(count, seed, width, height);
+  assert.equal(g.tiles.length, count, `Expected ${count} tiles (${width}x${height})`);
+  assert.ok(g.size > 0);
+  const half = g.size / 2;
+  for (let i = 0; i < g.tiles.length; i++) {
+    const step = g.tiles[i];
+    assert.ok(VALID_PIECES.includes(step.pieceType), `Invalid pieceType at ${i}`);
     assert.ok(
-      [
-        "straight-h",
-        "straight-v",
-        "turn-left",
-        "turn-right",
-        "turn-down-left",
-        "turn-down-right",
-      ].includes(step.pieceType),
+      step.x >= half && step.x <= width - half,
+      `Tile ${i} x=${step.x} outside safe horizontal margin (${width}x${height})`,
     );
-  }
-  for (let i = 0; i < g1.tiles.length; i++) {
-    for (let j = i + 3; j < g1.tiles.length; j++) {
-      const dist = Math.hypot(g1.tiles[i].col - g1.tiles[j].col, g1.tiles[i].row - g1.tiles[j].row);
-      assert.ok(dist >= 1.4, `Tiles ${i} and ${j} maintain spacious track gaps`);
+    assert.ok(
+      step.y >= half && step.y <= height - half,
+      `Tile ${i} y=${step.y} outside safe vertical margin (${width}x${height})`,
+    );
+    if (i > 0) {
+      const prev = g.tiles[i - 1];
+      const manhattan = Math.abs(step.col - prev.col) + Math.abs(step.row - prev.row);
+      assert.equal(manhattan, 1, `Step ${i - 1}->${i} not orthogonally adjacent (${count})`);
+    }
+    for (let j = i + 3; j < g.tiles.length; j++) {
+      const dist = Math.hypot(step.col - g.tiles[j].col, step.row - g.tiles[j].row);
+      assert.ok(dist >= 1.4, `Tiles ${i} and ${j} overlap/touch (${dist}) for count=${count}`);
     }
   }
+  const minX = Math.min(...g.tiles.map((t) => t.x));
+  const maxX = Math.max(...g.tiles.map((t) => t.x));
+  const minY = Math.min(...g.tiles.map((t) => t.y));
+  const maxY = Math.max(...g.tiles.map((t) => t.y));
+  assert.ok(minX < width * 0.35, `minX=${minX} did not reach left side (count=${count})`);
+  assert.ok(maxX > width * 0.65, `maxX=${maxX} did not reach right side (count=${count})`);
+  assert.ok(minY < height * 0.45, `minY=${minY} did not reach upper half (count=${count})`);
+  assert.ok(maxY > height * 0.55, `maxY=${maxY} did not reach lower half (count=${count})`);
+  return g;
+}
+
+test("gridTrack is deterministic and scales steps cleanly across full board space", () => {
+  const seed = 98765;
+  const g1 = assertGridGeometry(30, seed, 1600, 900);
+  const g2 = gridTrack(30, seed, 1600, 900);
+  assert.deepEqual(g1.tiles, g2.tiles);
+  assert.equal(g1.size, g2.size);
+  assert.ok(
+    gridTrack(25, 42, 1600, 900).size > gridTrack(140, 42, 1600, 900).size,
+    "Shorter boards get larger stepping stones",
+  );
 });
 
-test("gridTrack guarantees full requested tile count for large step counts up to 160", () => {
-  for (const count of [50, 90, 120, 150, 160]) {
-    const g = gridTrack(count, 42);
-    assert.equal(g.tiles.length, count, `Expected ${count} tiles, got ${g.tiles.length}`);
+test("gridTrack distributes every count 11..160 across desktop and compact mobile boards", () => {
+  for (let count = 11; count <= 160; count++) {
+    assertGridGeometry(count, 42 + count, 1600, 900);
+  }
+  for (const count of [11, 20, 30, 50, 90, 120, 160]) {
+    assertGridGeometry(count, 100 + count, 900, 1000);
   }
 });
 function board(indices = [3, 8], count = 20): Board {
@@ -240,4 +286,145 @@ test("clientFigure persists from initialState through roll and dismiss", () => {
   assert.equal(s1.clientFigure, "otter");
   const s2 = dismiss(b, s1, "counselor", 200);
   assert.equal(s2.clientFigure, "otter");
+});
+test("dice3d opposite faces sum to 7 and targetQuatForFace brings each face forward", () => {
+  for (const f of DICE_FACES) {
+    const opp = DICE_FACES.find((o) => o.value === 7 - f.value);
+    assert.ok(opp);
+    assert.equal(
+      f.normal.x * opp.normal.x +
+        f.normal.y * opp.normal.y +
+        f.normal.z * opp.normal.z,
+      -1,
+    );
+  }
+  for (const face of [1, 2, 3, 4, 5, 6] as const) {
+    for (const yaw of [-0.3, 0, 0.25]) {
+      const q = targetQuatForFace(face, yaw);
+      const zByFace = DICE_FACES.map((f) => ({
+        value: f.value,
+        z: rotateVec3(f.normal, q).z,
+      }));
+      const target = zByFace.find((x) => x.value === face)!;
+      assert.ok(target.z > 0.9, `Face ${face} z=${target.z} should be > 0.9`);
+      for (const other of zByFace) {
+        if (other.value !== face) {
+          assert.ok(
+            target.z > other.z,
+            `Face ${face} (${target.z}) should exceed face ${other.value} (${other.z})`,
+          );
+        }
+      }
+    }
+  }
+});
+test("dice3d bounceHeight starts and ends at 0 and peaks mid-flight", () => {
+  assert.equal(bounceHeight(0), 0);
+  assert.equal(bounceHeight(1), 0);
+  let peak = 0;
+  for (let i = 0; i <= 100; i++) {
+    const h = bounceHeight(i / 100);
+    assert.ok(h >= 0);
+    if (h > peak) peak = h;
+  }
+  assert.ok(peak > 0.8);
+});
+test("roll records bird, balloon, and combined movement segments accurately", () => {
+  // Forward landing -> walk + bird
+  const bForward = board([12]);
+  bForward.tiles[4] = { kind: "forward" };
+  const sForward = roll(bForward, initialState(0), "counselor", 4, 3, 100);
+  assert.deepEqual(
+    sForward.movement?.segments?.map((s) => [s.kind, s.from, s.to]),
+    [
+      ["walk", 0, 4],
+      ["bird", 4, 7],
+    ],
+  );
+
+  // Neutral landing after skipped question -> walk + balloon
+  const bReturn = board([3]);
+  const sReturn = roll(bReturn, initialState(0), "counselor", 6, 1, 100);
+  assert.deepEqual(
+    sReturn.movement?.segments?.map((s) => [s.kind, s.from, s.to]),
+    [
+      ["walk", 0, 6],
+      ["balloon", 6, 3],
+    ],
+  );
+
+  // Forward landing onto neutral past missed question -> walk + bird + balloon
+  const bCombo = board([3]);
+  bCombo.tiles[5] = { kind: "forward" };
+  const sCombo = roll(bCombo, initialState(0), "counselor", 5, 3, 100);
+  assert.deepEqual(
+    sCombo.movement?.segments?.map((s) => [s.kind, s.from, s.to]),
+    [
+      ["walk", 0, 5],
+      ["bird", 5, 8],
+      ["balloon", 8, 3],
+    ],
+  );
+
+  // Backward finish redirect -> balloon
+  const bFinishBack = board([14]);
+  const sPre = initialState(0);
+  sPre.positions.counselor = 17;
+  const sFinishBack = roll(bFinishBack, sPre, "counselor", 5, 1, 100);
+  assert.deepEqual(
+    sFinishBack.movement?.segments?.map((s) => [s.kind, s.from, s.to]),
+    [["balloon", 17, 14]],
+  );
+});
+test("board animation timeline samples bird, balloon, and out-of-range timestamps safely", () => {
+  const g = gridTrack(20, 42);
+  const segs = resolveSegments(
+    {
+      role: "counselor",
+      path: [1, 2, 3, 4, 5, 6, 3],
+      fallback: 6,
+      segments: [
+        { kind: "walk", from: 0, to: 3, path: [1, 2, 3] },
+        { kind: "bird", from: 3, to: 6, path: [4, 5, 6] },
+        { kind: "balloon", from: 6, to: 3, path: [5, 4, 3] },
+      ],
+    },
+    0,
+    20,
+  );
+  const timeline = buildAnimationTimeline(segs);
+  assert.equal(timeline.items.length, 3);
+  assert.ok(timeline.totalMs > 0);
+
+  const atStart = sampleBoardAnimation(g.tiles, timeline, -100, g.size);
+  assert.equal(atStart.kind, "walk");
+  assert.equal(atStart.figureX, g.tiles[0].x);
+  assert.equal(atStart.figureY, g.tiles[0].y);
+
+  const midBird = sampleBoardAnimation(
+    g.tiles,
+    timeline,
+    (timeline.items[1].startMs + timeline.items[1].endMs) / 2,
+    g.size,
+  );
+  assert.equal(midBird.kind, "bird");
+  assert.ok(midBird.bird && midBird.bird.carrying);
+
+  const midBalloon = sampleBoardAnimation(
+    g.tiles,
+    timeline,
+    (timeline.items[2].startMs + timeline.items[2].endMs) / 2,
+    g.size,
+  );
+  assert.equal(midBalloon.kind, "balloon");
+  assert.ok(midBalloon.balloon && midBalloon.balloon.inBasket);
+
+  const atEnd = sampleBoardAnimation(
+    g.tiles,
+    timeline,
+    timeline.totalMs + 500,
+    g.size,
+  );
+  assert.equal(atEnd.figureX, g.tiles[3].x);
+  assert.equal(atEnd.figureY, g.tiles[3].y);
 });

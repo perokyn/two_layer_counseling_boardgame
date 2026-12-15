@@ -5,6 +5,11 @@ import {
   hasValidRequestOrigin,
   safeRedirectPath,
 } from "../src/lib/request-origin";
+import {
+  formatClientJoinUrl,
+  isLoopbackOrigin,
+  sanitizeJoinCode,
+} from "../src/lib/invite";
 
 function check(origin: string, host: string, extra = {}) {
   return hasValidRequestOrigin(
@@ -96,4 +101,27 @@ test("safeRedirectPath allows internal paths and rejects open redirects", () => 
       "/counselor/reset-password",
     );
   }
+});
+test("invite helpers sanitize join codes, build client login URLs, and detect loopback origins", () => {
+  assert.equal(sanitizeJoinCode(" abcd234567 "), "ABCD234567");
+  assert.equal(sanitizeJoinCode("ab10-xyz!999"), "ABXYZ999");
+  assert.equal(sanitizeJoinCode(null), "");
+
+  assert.equal(
+    formatClientJoinUrl("https://therapy.example/", "abcd234567", true),
+    "https://therapy.example/client/login?code=ABCD234567",
+  );
+  assert.equal(
+    formatClientJoinUrl("http://localhost:3001", "abcd234567", false),
+    "http://localhost:3001/client/login",
+  );
+  assert.equal(
+    formatClientJoinUrl("http://localhost:3001", null, true),
+    "http://localhost:3001/client/login",
+  );
+
+  assert.equal(isLoopbackOrigin("http://localhost:3001"), true);
+  assert.equal(isLoopbackOrigin("http://127.0.0.1:3001"), true);
+  assert.equal(isLoopbackOrigin("http://[::1]:3001"), true);
+  assert.equal(isLoopbackOrigin("https://counseling.example"), false);
 });

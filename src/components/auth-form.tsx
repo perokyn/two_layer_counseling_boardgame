@@ -8,11 +8,13 @@ export function AuthForm({
   configured,
   initialError = "",
   hasSession = true,
+  initialCode = "",
 }: {
   mode: "login" | "register" | "client" | "forgot" | "reset";
   configured: boolean;
   initialError?: string;
   hasSession?: boolean;
+  initialCode?: string;
 }) {
   const router = useRouter();
   const [error, setError] = useState(initialError);
@@ -134,6 +136,7 @@ export function AuthForm({
                   name="code"
                   autoComplete="off"
                   className="code-input"
+                  defaultValue={initialCode}
                   maxLength={10}
                   minLength={10}
                   required

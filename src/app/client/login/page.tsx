@@ -1,10 +1,21 @@
 import { Shell } from "@/components/shell";
 import { AuthForm } from "@/components/auth-form";
 import { configured } from "@/lib/supabase-server";
-export default function Page() {
+import { sanitizeJoinCode } from "@/lib/invite";
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ code?: string }>;
+}) {
+  const { code } = await searchParams;
   return (
-    <Shell>
-      <AuthForm mode="client" configured={configured()} />
+    <Shell brandLink={false} actions={null}>
+      <AuthForm
+        mode="client"
+        configured={configured()}
+        initialCode={sanitizeJoinCode(code)}
+      />
     </Shell>
   );
 }
