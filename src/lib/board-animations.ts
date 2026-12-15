@@ -82,6 +82,28 @@ function validIndex(idx: unknown, tileCount: number): idx is number {
   );
 }
 
+export function movementSignature(
+  state: GameState | null | undefined,
+): string | null {
+  if (!state?.movement) return null;
+  return JSON.stringify([
+    state.movement.role,
+    state.movement.path,
+    state.movement.fallback,
+    state.movement.segments ?? null,
+    state.lastRoll,
+    state.positions,
+  ]);
+}
+
+export function isNewBoardMovement(
+  prev: GameState | null,
+  next: GameState,
+): boolean {
+  if (!prev || !next.movement) return false;
+  return movementSignature(prev) !== movementSignature(next);
+}
+
 export function resolveSegments(
   movement: GameState["movement"],
   fromPos: number,

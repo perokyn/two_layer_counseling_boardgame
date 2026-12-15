@@ -23,6 +23,15 @@ import {
   getClientFigure,
   type ClientFigureId,
 } from "@/lib/figures";
+import {
+  applyDirectUpdate,
+  beginLocalRoll,
+  completeLocalRoll,
+  createRollSyncState,
+  failLocalRoll,
+  landRoll,
+  receiveRefresh,
+} from "@/lib/roll-sync";
 function sample(): SessionView {
   const questions = [
     "What is something you’re carrying with you today?",
@@ -63,9 +72,7 @@ export function GameRoom({
   const [animating, setAnimating] = useState(false);
   const [diceRolling, setDiceRolling] = useState(false);
   const [rollSignal, setRollSignal] = useState<RollSignal | null>(null);
-  const rollSeqRef = useRef(0);
-  const pendingSessionRef = useRef<SessionView | null>(null);
-  const lastVersionRef = useRef<number>(initial?.version ?? 0);
+  const rollSyncRef = useRef(createRollSyncState(initial ?? null));
   const [sidebar, setSidebar] = useState(true);
   const [clock, setClock] = useState(true);
   const [selectedFigure, setSelectedFigure] = useState<ClientFigureId>(
@@ -75,8 +82,15 @@ export function GameRoom({
   const [connection, setConnection] = useState(
     demo ? "Local preview" : "Connecting…",
   );
+  function commitSessionIfNewer(next: SessionView) {
+    setSession((old) => (!old || next.version > old.version ? next : old));
+  }
   useEffect(() => {
-    if (demo) setSession(sample());
+    if (demo) {
+      const s = sample();
+      rollSyncRef.current = createRollSyncState(s);
+      setSession(s);
+    }
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -93,24 +107,14 @@ export function GameRoom({
       request<SessionView>(`/api/sessions/${initial.id}?role=${role}`)
         .then((next) => {
           if (alive) {
-            if (
-              !pendingSessionRef.current &&
-              next.version > lastVersionRef.current &&
-              next.game_state?.movement &&
-              next.game_state?.lastRoll
-            ) {
-              setRollSignal({
-                id: ++rollSeqRef.current,
-                targetFace: next.game_state.lastRoll,
-              });
-            }
-            lastVersionRef.current = Math.max(
-              lastVersionRef.current,
-              next.version,
-            );
-            setSession((old) =>
-              !old || next.version > old.version ? next : old,
-            );
+            const reduced = window.matchMedia(
+              "(prefers-reduced-motion: reduce)",
+            ).matches;
+            const res = receiveRefresh(rollSyncRef.current, next, reduced);
+            rollSyncRef.current = res.sync;
+            if (res.diceRolling !== null) setDiceRolling(res.diceRolling);
+            if (res.signal) setRollSignal(res.signal);
+            if (res.commitSession) commitSessionIfNewer(res.commitSession);
             setError("");
           }
         })
@@ -153,22 +157,20 @@ export function GameRoom({
     };
   }, [demo, initial, role]);
   function handleRollLanded(id: number) {
-    const next = pendingSessionRef.current;
-    pendingSessionRef.current = null;
-    if (next) {
-      lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
-      setSession((old) => (!old || next.version >= old.version ? next : old));
-    }
-    setRollSignal((cur) => (cur?.id === id ? cur : cur));
+    const res = landRoll(rollSyncRef.current, id);
+    rollSyncRef.current = res.sync;
+    if (!res.handled) return;
+    if (res.commitSession) commitSessionIfNewer(res.commitSession);
     setDiceRolling(false);
     setBusy(false);
   }
   function resetPreview() {
-    pendingSessionRef.current = null;
+    const s = sample();
+    rollSyncRef.current = createRollSyncState(s);
     setDiceRolling(false);
     setRollSignal(null);
     setAnimating(false);
-    setSession(sample());
+    setSession(s);
     setRole("counselor");
   }
   async function act(action: "roll" | "dismiss" | "override") {
@@ -176,14 +178,13 @@ export function GameRoom({
     setBusy(true);
     setError("");
     if (action === "roll") {
-      const rollId = ++rollSeqRef.current;
       const reduced = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
       ).matches;
-      if (!reduced) {
-        setDiceRolling(true);
-        setRollSignal({ id: rollId, targetFace: null });
-      }
+      const started = beginLocalRoll(rollSyncRef.current, reduced);
+      rollSyncRef.current = started.sync;
+      if (started.diceRolling) setDiceRolling(true);
+      if (started.signal) setRollSignal(started.signal);
       try {
         const next: SessionView = demo
           ? (() => {
@@ -207,22 +208,18 @@ export function GameRoom({
               role,
               version: session.version,
             });
-        if (reduced) {
-          lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
-          setSession((old) =>
-            !old || next.version >= old.version ? next : old,
-          );
+        const done = completeLocalRoll(rollSyncRef.current, next, reduced);
+        rollSyncRef.current = done.sync;
+        if (done.signal) setRollSignal(done.signal);
+        if (done.commitSession) commitSessionIfNewer(done.commitSession);
+        if (done.done) {
           setDiceRolling(false);
           setBusy(false);
-        } else {
-          pendingSessionRef.current = next;
-          setRollSignal({
-            id: rollId,
-            targetFace: next.game_state?.lastRoll ?? 1,
-          });
         }
       } catch (e) {
-        pendingSessionRef.current = null;
+        const failed = failLocalRoll(rollSyncRef.current);
+        rollSyncRef.current = failed.sync;
+        if (failed.commitSession) commitSessionIfNewer(failed.commitSession);
         setDiceRolling(false);
         setRollSignal(null);
         setBusy(false);
@@ -231,31 +228,31 @@ export function GameRoom({
       return;
     }
     try {
-      if (demo) {
-        const board = session.board_config!,
-          state = session.game_state!;
-        const next = dismiss(
-          board,
-          state,
-          role,
-          Date.now(),
-          action === "override",
-        );
-        setSession({
-          ...session,
-          game_state: next,
-          version: session.version + 1,
-          status: next.winner ? "finished" : "in_game",
-        });
-      } else {
-        const next = await request<SessionView>(`/api/sessions/${session.id}`, {
-          action,
-          role,
-          version: session.version,
-        });
-        lastVersionRef.current = Math.max(lastVersionRef.current, next.version);
-        setSession((old) => (!old || next.version >= old.version ? next : old));
-      }
+      const next: SessionView = demo
+        ? (() => {
+            const board = session.board_config!,
+              state = session.game_state!;
+            const nextState = dismiss(
+              board,
+              state,
+              role,
+              Date.now(),
+              action === "override",
+            );
+            return {
+              ...session,
+              game_state: nextState,
+              version: session.version + 1,
+              status: nextState.winner ? "finished" : "in_game",
+            };
+          })()
+        : await request<SessionView>(`/api/sessions/${session.id}`, {
+            action,
+            role,
+            version: session.version,
+          });
+      rollSyncRef.current = applyDirectUpdate(rollSyncRef.current, next);
+      commitSessionIfNewer(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -267,24 +264,23 @@ export function GameRoom({
     setBusy(true);
     setError("");
     try {
-      if (demo) {
-        setSession({
-          ...session,
-          game_state: {
-            ...session.game_state!,
-            clientFigure: figure,
-          },
-          version: session.version + 1,
-        });
-      } else {
-        const next = await request<SessionView>(`/api/sessions/${session.id}`, {
-          action: "figure",
-          role: "client",
-          version: session.version,
-          figure,
-        });
-        setSession((old) => (!old || next.version >= old.version ? next : old));
-      }
+      const next: SessionView = demo
+        ? {
+            ...session,
+            game_state: {
+              ...session.game_state!,
+              clientFigure: figure,
+            },
+            version: session.version + 1,
+          }
+        : await request<SessionView>(`/api/sessions/${session.id}`, {
+            action: "figure",
+            role: "client",
+            version: session.version,
+            figure,
+          });
+      rollSyncRef.current = applyDirectUpdate(rollSyncRef.current, next);
+      commitSessionIfNewer(next);
       setSelectedFigure(figure);
       setPickerOpen(false);
     } catch (e) {

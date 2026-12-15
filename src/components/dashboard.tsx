@@ -53,7 +53,9 @@ export function Dashboard() {
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [now, setNow] = useState(0);
   const [origin, setOrigin] = useState("");
+  const [mounted, setMounted] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [highlightTour, setHighlightTour] = useState(false);
   const tourTriggerRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -64,11 +66,12 @@ export function Dashboard() {
     { id: string; title: string; questions: Question[] }[]
   >([]);
   useEffect(() => {
+    setMounted(true);
     setNow(Date.now());
     setOrigin(window.location.origin);
     try {
       if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
-        setTourOpen(true);
+        setHighlightTour(true);
       }
     } catch {
       /* Ignore storage access restrictions */
@@ -204,7 +207,17 @@ export function Dashboard() {
         Boolean(remaining && !session?.is_used),
       )
     : "/client/login";
+  function openTour() {
+    setHighlightTour(false);
+    setTourOpen(true);
+    try {
+      localStorage.setItem(TOUR_STORAGE_KEY, "seen");
+    } catch {
+      /* Ignore storage access restrictions */
+    }
+  }
   function closeTour() {
+    setHighlightTour(false);
     setTourOpen(false);
     try {
       localStorage.setItem(TOUR_STORAGE_KEY, "seen");
@@ -220,12 +233,18 @@ export function Dashboard() {
           <button
             ref={tourTriggerRef}
             type="button"
-            className="secondary small"
-            onClick={() => setTourOpen(true)}
+            className={
+              highlightTour ? "secondary small tour-highlight" : "secondary small"
+            }
+            onClick={openTour}
           >
+            {highlightTour && (
+              <span className="tour-highlight-dot" aria-hidden="true" />
+            )}
             Walkthrough guide
           </button>
           <button
+            type="button"
             className="text-link"
             onClick={() =>
               run(async () => {
@@ -297,7 +316,41 @@ export function Dashboard() {
           {error || message}
         </p>
       )}
-      <div className="dashboard-grid">
+      {!mounted ? (
+        <div className="dashboard-grid">
+          <section className="panel">
+            <div className="panel-title">
+              <span className="number">01</span>
+              <div>
+                <h2>Your session</h2>
+                <p>A private space for your practice</p>
+              </div>
+            </div>
+            <p className="muted tiny">Loading workspace…</p>
+          </section>
+          <section className="panel questions-panel" data-tour="board-setup">
+            <div className="panel-title">
+              <span className="number">02</span>
+              <div>
+                <h2>Board setup & questions</h2>
+                <p>Set journey length and conversation prompts</p>
+              </div>
+            </div>
+            <p className="muted tiny">Loading workspace…</p>
+          </section>
+          <section className="panel game-panel">
+            <div className="panel-title">
+              <span className="number">03</span>
+              <div>
+                <h2>The journey</h2>
+                <p>Give your conversation room</p>
+              </div>
+            </div>
+            <p className="muted tiny">Loading workspace…</p>
+          </section>
+        </div>
+      ) : (
+        <div className="dashboard-grid">
         <section className="panel">
           <div className="panel-title">
             <span className="number">01</span>
@@ -310,6 +363,7 @@ export function Dashboard() {
             <label>
               Client number
               <input
+                autoComplete="off"
                 value={clientNumber}
                 disabled={locked}
                 maxLength={100}
@@ -338,6 +392,7 @@ export function Dashboard() {
                         : "Expired — generate a new code"}
                   </span>
                   <button
+                    type="button"
                     className="secondary small"
                     disabled={!remaining || session.is_used}
                     onClick={() =>
@@ -356,6 +411,7 @@ export function Dashboard() {
                 </div>
               )}
               <button
+                type="button"
                 className="secondary wide"
                 disabled={busy || !valid || locked}
                 onClick={() =>
@@ -422,6 +478,7 @@ export function Dashboard() {
               Steps on the board
               <input
                 type="number"
+                autoComplete="off"
                 min={Math.max(10, questions.length + 10)}
                 max={160}
                 value={steps}
@@ -444,6 +501,7 @@ export function Dashboard() {
             </span>
             <div className="row">
               <button
+                type="button"
                 className="text-link"
                 disabled={busy || locked}
                 onClick={() =>
@@ -456,6 +514,7 @@ export function Dashboard() {
                 Load
               </button>
               <button
+                type="button"
                 className="text-link"
                 disabled={
                   busy ||
@@ -474,6 +533,7 @@ export function Dashboard() {
             disabled={locked || busy}
           />
           <button
+            type="button"
             className="wide"
             style={{ marginTop: "1rem" }}
             disabled={busy || !valid || locked}
@@ -526,6 +586,7 @@ export function Dashboard() {
               )}
             </div>
             <button
+              type="button"
               className="wide"
               disabled={
                 busy ||
@@ -551,6 +612,7 @@ export function Dashboard() {
           </p>
           {session && (
             <button
+              type="button"
               className="text-link"
               onClick={() => {
                 setSession(null);
@@ -567,6 +629,7 @@ export function Dashboard() {
           )}
         </section>
       </div>
+      )}
       {modal && (
         <Modal
           label={modal === "save" ? "Save questionnaire" : "Load questionnaire"}
@@ -579,6 +642,7 @@ export function Dashboard() {
                 : "Your questionnaires"}
             </h2>
             <button
+              type="button"
               className="tool"
               aria-label="Close"
               onClick={() => setModal(null)}
@@ -617,6 +681,7 @@ export function Dashboard() {
               {saved.length ? (
                 saved.map((q) => (
                   <button
+                    type="button"
                     className="secondary"
                     key={q.id}
                     onClick={() => {

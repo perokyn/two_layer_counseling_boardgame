@@ -11,11 +11,9 @@ import {
   type Quat,
   type Vec3,
 } from "@/lib/dice3d";
+import type { RollSignal } from "@/lib/roll-sync";
 
-export type RollSignal = {
-  id: number;
-  targetFace: number | null;
-};
+export type { RollSignal };
 
 type Rect = { x: number; y: number; w: number; h: number };
 

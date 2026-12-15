@@ -93,6 +93,7 @@ export function Notes({ clientNumber }: { clientNumber: string }) {
       <EditorContent editor={editor} />
       <div className="row">
         <button
+          type="button"
           className="secondary small"
           disabled={busy || !clientNumber.trim()}
           onClick={() => act(true)}
@@ -100,6 +101,7 @@ export function Notes({ clientNumber }: { clientNumber: string }) {
           Load previous
         </button>
         <button
+          type="button"
           className="small"
           disabled={busy || !clientNumber.trim()}
           onClick={() => act(false)}

@@ -112,6 +112,7 @@ export function Questions({
   return (
     <>
       <DndContext
+        id="questions-dnd"
         sensors={sensors}
         collisionDetection={closestCenter}
         onDragEnd={reorder}
@@ -145,6 +146,7 @@ export function Questions({
         </SortableContext>
       </DndContext>
       <button
+        type="button"
         className="add-question"
         disabled={disabled || questions.length >= 150}
         onClick={() =>

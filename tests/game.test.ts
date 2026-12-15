@@ -8,6 +8,7 @@ import {
   unanswered,
   type Board,
   type GameState,
+  type SessionView,
 } from "../src/lib/game";
 import { track, gridTrack, animatedPoint } from "../src/lib/geometry";
 import {
@@ -18,9 +19,18 @@ import {
 } from "../src/lib/dice3d";
 import {
   buildAnimationTimeline,
+  isNewBoardMovement,
   resolveSegments,
   sampleBoardAnimation,
 } from "../src/lib/board-animations";
+import {
+  applyDirectUpdate,
+  beginLocalRoll,
+  completeLocalRoll,
+  createRollSyncState,
+  landRoll,
+  receiveRefresh,
+} from "../src/lib/roll-sync";
 
 const VALID_PIECES = [
   "straight-h",
@@ -427,4 +437,174 @@ test("board animation timeline samples bird, balloon, and out-of-range timestamp
   );
   assert.equal(atEnd.figureX, g.tiles[3].x);
   assert.equal(atEnd.figureY, g.tiles[3].y);
+});
+
+function makeSession(
+  boardConfig: Board,
+  gameState: GameState,
+  version: number,
+): SessionView {
+  return {
+    id: "sess-1",
+    status: gameState.winner ? "finished" : "in_game",
+    board_config: boardConfig,
+    game_state: gameState,
+    version,
+    client_name: "Alex",
+  };
+}
+
+test("rollSync prevents Pusher self-echo after POST from cutting off bird/balloon animation", () => {
+  const b = board([14]);
+  b.tiles[4] = { kind: "forward" };
+  let s0 = initialState(0, "fox");
+  s0.turn = "client";
+  const initialSession = makeSession(b, s0, 1);
+
+  const s1 = roll(b, s0, "client", 4, 3, 100);
+  const postResp = makeSession(b, s1, 2);
+  const echoGet = structuredClone(postResp);
+
+  let sync = createRollSyncState(initialSession);
+  const started = beginLocalRoll(sync, false);
+  sync = started.sync;
+  assert.equal(started.diceRolling, true);
+  assert.ok(started.signal);
+
+  const completed = completeLocalRoll(sync, postResp, false);
+  sync = completed.sync;
+  assert.equal(completed.commitSession, null);
+  assert.deepEqual(completed.signal, { id: started.signal!.id, targetFace: 4 });
+
+  const echoed = receiveRefresh(sync, echoGet, false);
+  sync = echoed.sync;
+  assert.equal(echoed.commitSession, null);
+  assert.equal(echoed.signal, null);
+  assert.equal(echoed.diceRolling, null);
+
+  const landed = landRoll(sync, started.signal!.id);
+  sync = landed.sync;
+  assert.equal(landed.handled, true);
+  assert.ok(landed.commitSession);
+  assert.equal(landed.commitSession!.version, 2);
+  assert.deepEqual(
+    landed.commitSession!.game_state!.movement?.segments?.map((seg) => seg.kind),
+    ["walk", "bird"],
+  );
+
+  // Stale/duplicate landing event cannot replay or clear newer state
+  const duplicateLand = landRoll(sync, started.signal!.id);
+  assert.equal(duplicateLand.handled, false);
+  assert.equal(duplicateLand.commitSession, null);
+});
+
+test("rollSync handles Pusher echo arriving before POST resolves during balloon roll", () => {
+  const b = board([3]);
+  let s0 = initialState(0, "fox");
+  s0.turn = "client";
+  const initialSession = makeSession(b, s0, 1);
+
+  const s1 = roll(b, s0, "client", 6, 1, 100);
+  const echoGet = makeSession(b, s1, 2);
+  const postResp = structuredClone(echoGet);
+
+  let sync = createRollSyncState(initialSession);
+  const started = beginLocalRoll(sync, false);
+  sync = started.sync;
+  const rollId = started.signal!.id;
+
+  // Pusher echo returns before POST finishes: supplies targetFace without early Board commit
+  const echoed = receiveRefresh(sync, echoGet, false);
+  sync = echoed.sync;
+  assert.equal(echoed.commitSession, null);
+  assert.deepEqual(echoed.signal, { id: rollId, targetFace: 6 });
+
+  // POST resolves afterwards: stays buffered without resetting DiceTray signal
+  const completed = completeLocalRoll(sync, postResp, false);
+  sync = completed.sync;
+  assert.equal(completed.commitSession, null);
+  assert.equal(completed.signal, null);
+
+  // Dice finishes bouncing -> commits once with balloon segment preserved
+  const landed = landRoll(sync, rollId);
+  assert.equal(landed.handled, true);
+  assert.deepEqual(
+    landed.commitSession!.game_state!.movement?.segments?.map((seg) => seg.kind),
+    ["walk", "balloon"],
+  );
+});
+
+test("rollSync buffers observer roll until dice lands and ignores duplicate poll", () => {
+  const b = board([3]);
+  const s0 = initialState(0, "bunny");
+  const initialSession = makeSession(b, s0, 5);
+  const s1 = roll(b, s0, "counselor", 6, 1, 100);
+  const remoteRoll = makeSession(b, s1, 6);
+
+  let sync = createRollSyncState(initialSession);
+  const refreshed = receiveRefresh(sync, remoteRoll, false);
+  sync = refreshed.sync;
+  assert.equal(refreshed.commitSession, null);
+  assert.equal(refreshed.diceRolling, true);
+  assert.equal(refreshed.signal?.targetFace, 6);
+
+  // 5s poll of same version does nothing
+  const repolled = receiveRefresh(sync, structuredClone(remoteRoll), false);
+  assert.equal(repolled.commitSession, null);
+  assert.equal(repolled.signal, null);
+
+  const landed = landRoll(sync, refreshed.signal!.id);
+  assert.equal(landed.handled, true);
+  assert.equal(landed.commitSession?.version, 6);
+  assert.deepEqual(
+    landed.commitSession?.game_state?.movement?.segments?.map((s) => s.kind),
+    ["walk", "balloon"],
+  );
+});
+
+test("rollSync commits immediately when waiting room enters active board or figure changes", () => {
+  const b = board([3]);
+  const waitingSession: SessionView = {
+    id: "sess-1",
+    status: "client_waiting",
+    board_config: null,
+    game_state: { clientFigure: "fox" } as unknown as GameState,
+    version: 3,
+    client_name: "Alex",
+  };
+  let sync = createRollSyncState(waitingSession);
+
+  const startedGame = makeSession(b, initialState(100, "fox"), 4);
+  const firstActive = receiveRefresh(sync, startedGame, false);
+  sync = firstActive.sync;
+  assert.ok(firstActive.commitSession);
+  assert.equal(firstActive.signal, null);
+  assert.equal(sync.hasActiveBoard, true);
+
+  // Simulate counselor roll then client figure change on top of existing movement
+  const rolledState = roll(b, startedGame.game_state!, "counselor", 6, 1, 200);
+  sync = applyDirectUpdate(sync, makeSession(b, rolledState, 5));
+
+  const figureUpdatedState: GameState = { ...rolledState, clientFigure: "otter" };
+  const figureRefresh = receiveRefresh(
+    sync,
+    makeSession(b, figureUpdatedState, 6),
+    false,
+  );
+  assert.ok(figureRefresh.commitSession);
+  assert.equal(figureRefresh.signal, null);
+  assert.equal(isNewBoardMovement(rolledState, figureUpdatedState), false);
+});
+
+test("isNewBoardMovement distinguishes real rolls from mount, figure updates, and dismiss", () => {
+  const b = board([3]);
+  const s0 = initialState(0, "fox");
+  const s1 = roll(b, s0, "counselor", 6, 1, 100);
+  const s1Figure: GameState = { ...s1, clientFigure: "bear" };
+  const s2 = dismiss(b, s1Figure, "counselor", 200);
+
+  assert.equal(isNewBoardMovement(null, s1), false);
+  assert.equal(isNewBoardMovement(s0, s1), true);
+  assert.equal(isNewBoardMovement(s1, s1Figure), false);
+  assert.equal(isNewBoardMovement(s1Figure, s2), false);
 });

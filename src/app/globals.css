@@ -1292,6 +1292,34 @@ footer span:last-child {
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
+.tour-highlight {
+  position: relative;
+  border-color: #c39648;
+  background: #f5eed9;
+  color: var(--ink);
+  box-shadow: 0 0 0 0 rgba(195, 150, 72, 0.5);
+  animation: tour-btn-pulse 2.2s ease-in-out infinite;
+}
+.tour-highlight:hover {
+  background: #efe3c2;
+  border-color: #b48535;
+}
+.tour-highlight-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c39648;
+  flex-shrink: 0;
+}
+@keyframes tour-btn-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(195, 150, 72, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(195, 150, 72, 0);
+  }
+}
 .farewell-overlay {
   position: fixed;
   inset: 0;

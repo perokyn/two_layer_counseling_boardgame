@@ -4,8 +4,10 @@ import type { Board as BoardType, GameState, Role } from "@/lib/game";
 import { track, type GridStep } from "@/lib/geometry";
 import {
   buildAnimationTimeline,
+  isNewBoardMovement,
   resolveSegments,
   sampleBoardAnimation,
+  type AnimationTimeline,
   type BalloonCarrierState,
   type BirdCarrierState,
 } from "@/lib/board-animations";
@@ -91,6 +93,13 @@ function strokeTurnArc(
   }
 }
 
+type ActiveBoardAnim = {
+  role: Role;
+  timeline: AnimationTimeline;
+  startMs: number;
+  done: boolean;
+};
+
 export function Board({
   board,
   state,
@@ -104,6 +113,7 @@ export function Board({
   const ref = useRef<HTMLCanvasElement>(null);
   const previous = useRef(state.positions);
   const lastStateRef = useRef<GameState | null>(null);
+  const activeAnimRef = useRef<ActiveBoardAnim | null>(null);
   const prevStuckRef = useRef<Record<Role, boolean>>({
     counselor: false,
     client: false,
@@ -182,54 +192,74 @@ export function Board({
     const detailScale = tileSize / 50;
 
     let frame = 0;
-    const start = performance.now();
-    const stateChanged = lastStateRef.current !== state;
-    const from = stateChanged
-      ? { ...previous.current }
-      : { ...state.positions };
-    if (stateChanged) {
-      previous.current = { ...state.positions };
-      lastStateRef.current = state;
-    }
-
-    const movement = state.movement;
-    const moving: Role | null =
-      movement && from[movement.role] !== state.positions[movement.role]
-        ? movement.role
-        : null;
-
-    const rawFromPos = moving ? from[moving] : undefined;
-    const fromPos =
-      typeof rawFromPos === "number" &&
-      rawFromPos >= 0 &&
-      rawFromPos < board.tiles.length
-        ? rawFromPos
-        : moving
-          ? state.positions[moving]
-          : 0;
-
+    const now = performance.now();
     const reduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
-    const segments = moving
-      ? resolveSegments(movement, fromPos, board.tiles.length)
-      : [];
-    const timeline = buildAnimationTimeline(segments);
-    const duration = moving && !reduced ? timeline.totalMs : 0;
 
-    if (stateChanged) {
+    if (lastStateRef.current === null) {
+      lastStateRef.current = state;
+      previous.current = { ...state.positions };
+      prevStuckRef.current = { ...state.stuck };
+      activeAnimRef.current = null;
+      onAnimation?.(false);
+    } else if (lastStateRef.current !== state) {
+      const prevState = lastStateRef.current;
+      const from = { ...previous.current };
+      previous.current = { ...state.positions };
+      lastStateRef.current = state;
+
+      if (isNewBoardMovement(prevState, state) && state.movement) {
+        const moveRole = state.movement.role;
+        const rawFromPos = from[moveRole];
+        const fromPos =
+          typeof rawFromPos === "number" &&
+          rawFromPos >= 0 &&
+          rawFromPos < board.tiles.length
+            ? rawFromPos
+            : state.positions[moveRole];
+        const segments = resolveSegments(
+          state.movement,
+          fromPos,
+          board.tiles.length,
+        );
+        const timeline = buildAnimationTimeline(segments);
+        if (!reduced && timeline.totalMs > 0) {
+          activeAnimRef.current = {
+            role: moveRole,
+            timeline,
+            startMs: now,
+            done: false,
+          };
+          onAnimation?.(true);
+        } else {
+          activeAnimRef.current = null;
+          onAnimation?.(false);
+        }
+      } else if (!state.movement) {
+        if (activeAnimRef.current && !activeAnimRef.current.done) {
+          onAnimation?.(false);
+        }
+        activeAnimRef.current = null;
+      }
+
+      const remainingMs =
+        activeAnimRef.current && !activeAnimRef.current.done
+          ? Math.max(
+              0,
+              activeAnimRef.current.timeline.totalMs -
+                (now - activeAnimRef.current.startMs),
+            )
+          : 0;
       for (const r of ["counselor", "client"] as Role[]) {
         if (state.stuck[r] && !prevStuckRef.current[r]) {
-          hammockStartRef.current[r] = start + duration;
+          hammockStartRef.current[r] = now + remainingMs;
         } else if (!state.stuck[r]) {
           hammockStartRef.current[r] = null;
         }
       }
       prevStuckRef.current = { ...state.stuck };
     }
-
-    onAnimation?.(duration > 0);
-    let movementDone = duration === 0;
 
     const drawFigureSprite = (
       x: number,
@@ -668,12 +698,17 @@ export function Board({
     };
 
     const draw = (time: number) => {
-      const progress = duration
-        ? Math.max(0, Math.min(1, (time - start) / duration))
-        : 1;
-      if (progress >= 1 && !movementDone) {
-        movementDone = true;
-        onAnimation?.(false);
+      const anim = activeAnimRef.current;
+      let moving: Role | null = null;
+      let animElapsed = 0;
+      if (anim && !anim.done) {
+        animElapsed = time - anim.startMs;
+        if (animElapsed >= anim.timeline.totalMs) {
+          anim.done = true;
+          onAnimation?.(false);
+        } else {
+          moving = anim.role;
+        }
       }
 
       ctx.setTransform(
@@ -998,7 +1033,7 @@ export function Board({
       const hopMax = tileSize * 0.28;
       const clientMeta = getClientFigure(state.clientFigure);
       const isAnimatingMove =
-        !!moving && progress < 1 && timeline.items.length > 0;
+        !!moving && !!anim && anim.timeline.items.length > 0;
       const sameTile =
         !isAnimatingMove &&
         state.positions.counselor === state.positions.client;
@@ -1012,11 +1047,11 @@ export function Board({
         const isTurn = state.turn === role && !state.winner;
         const phase = role === "counselor" ? 0 : Math.PI * 0.85;
 
-        if (role === moving && isAnimatingMove) {
+        if (role === moving && isAnimatingMove && anim) {
           const sample = sampleBoardAnimation(
             geometry.tiles,
-            timeline,
-            time - start,
+            anim.timeline,
+            animElapsed,
             tileSize,
           );
           const x = sample.figureX;
@@ -1142,7 +1177,7 @@ export function Board({
         drawFigureSprite(x, baseY + hopY, figSize, meta, role, rotation, 1, 1);
       }
 
-      if (!reduced || progress < 1) frame = requestAnimationFrame(draw);
+      if (!reduced || (!!anim && !anim.done)) frame = requestAnimationFrame(draw);
     };
 
     frame = requestAnimationFrame(draw);
